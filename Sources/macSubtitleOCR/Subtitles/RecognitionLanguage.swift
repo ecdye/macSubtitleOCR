@@ -16,26 +16,28 @@ import Vision
 /// BCP 47 tag (Matroska's LanguageBCP47). Vision's `recognitionLanguages` takes only the identifiers it
 /// lists as supported, such as `en-US`, `fr-FR`, `pt-BR` and `zh-Hans`, and ignores anything else.
 enum RecognitionLanguage {
-    /// The languages Vision recognizes, as it names them.
+    /// The languages Vision recognizes on this Mac, as it names them.
     ///
-    /// Read from the accurate recognizer, which supports every language the fast one does and more. The
-    /// macOS 15 `RecognizeTextRequest` lists the same languages, so one list serves both APIs.
+    /// The list grows with each macOS release, so it is asked for, not written down. It is read from the
+    /// accurate recognizer, which supports every language the fast one does and more. The macOS 15
+    /// `RecognizeTextRequest` lists the same languages, so one list serves both APIs.
+    ///
+    /// Vision is asked once, the first time the list is used; a `static let` is initialized exactly once even
+    /// when several threads reach it together. The CLI reads it before it starts recognizing (see
+    /// `macSubtitleOCR.run()`), so the query never runs alongside recognition.
     static let supported: [String] = {
         let request = VNRecognizeTextRequest()
         request.revision = VNRecognizeTextRequestRevision3
         request.recognitionLevel = .accurate
-        if let languages = try? request.supportedRecognitionLanguages(), !languages.isEmpty {
-            return languages
-        }
-        return fallback
+        let languages = (try? request.supportedRecognitionLanguages()) ?? []
+        return languages.isEmpty ? fallback : languages
     }()
 
-    /// What Vision listed on macOS 26, for when it cannot be asked.
+    /// For when Vision cannot be asked: the languages the accurate recognizer has listed since before
+    /// macOS 14, the oldest this runs on, so none of them is one this Mac might lack.
     static let fallback = [
         "en-US", "fr-FR", "it-IT", "de-DE", "es-ES", "pt-BR", "zh-Hans", "zh-Hant", "yue-Hans", "yue-Hant",
-        "ko-KR", "ja-JP", "ru-RU", "uk-UA", "th-TH", "vi-VT", "ar-SA", "ars-SA", "tr-TR", "id-ID", "cs-CZ",
-        "da-DK", "nl-NL", "no-NO", "nn-NO", "nb-NO", "ms-MY", "pl-PL", "ro-RO", "sv-SE", "fi-FI", "hi-IN",
-        "mr-IN"
+        "ko-KR", "ja-JP", "ru-RU", "uk-UA"
     ]
 
     /// The tags that say a track has no single language: undetermined, multiple, no linguistic content and

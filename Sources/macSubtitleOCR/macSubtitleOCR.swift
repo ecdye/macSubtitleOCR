@@ -36,6 +36,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
     // MARK: - Entrypoint
 
     mutating func run() async throws {
+        // Vision is asked for its languages here, once, before any recognition starts alongside it.
+        _ = RecognitionLanguage.supported
         var failedTracks: [Int] = []
         // swiftformat:disable all
         do {
