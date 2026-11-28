@@ -270,6 +270,21 @@ func pgsClearKeepsItsEnd() throws {
     #expect(subtitles.map(\.endTimestamp) == [3])
 }
 
+@Test(.timeLimit(.minutes(1)))
+func pgsLastCaptionWithoutClearTakesTheBlockDuration() throws {
+    // Issue #184: with no clear after it, the last caption has no end in its stream, so its block's
+    // duration ends it, rather than it ending when it starts.
+    let path = try syntheticMKV([
+        TestBlock(track: pgsTrack, milliseconds: 1000, payload: pgsDisplaySet(), durationMilliseconds: 500),
+        TestBlock(track: pgsTrack, milliseconds: 3000, payload: pgsDisplaySet(clear: true), durationMilliseconds: 21),
+        TestBlock(track: pgsTrack, milliseconds: 5000, payload: pgsDisplaySet(), durationMilliseconds: 1500)
+    ])
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let subtitles = try #require(try decodedTracks(path)[Int(pgsTrack)])
+    #expect(subtitles.map(\.startTimestamp) == [1, 5])
+    #expect(subtitles.map(\.endTimestamp) == [3, 6.5])
+}
+
 // MARK: - Matching
 
 @Test func blockDurationIsAppliedOnlyWithoutAStreamEnd() {
