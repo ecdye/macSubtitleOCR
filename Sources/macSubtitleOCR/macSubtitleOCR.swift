@@ -168,11 +168,23 @@ struct macSubtitleOCR: AsyncParsableCommand {
         Self.recognitionLanguages(options.languages, adding: trackLanguage)
     }
 
-    /// `requested` plus `trackLanguage`, unless the track has none or it is `und`, which says it is not known.
-    /// FFmpeg leaves `und` out of a stream's tags, so dropping it here keeps both decoders' languages alike.
-    static func recognitionLanguages(_ requested: String, adding trackLanguage: String?) -> String {
-        guard let trackLanguage, !trackLanguage.isEmpty, trackLanguage != "und" else { return requested }
-        return "\(requested),\(trackLanguage)"
+    /// `requested` plus `trackLanguage`, written as Vision names it.
+    ///
+    /// The track's language is left out if it has none, if it is `und`, which says it is not known (FFmpeg
+    /// leaves `und` out of a stream's tags, so dropping it keeps both decoders' languages alike), if Vision
+    /// does not recognize it, or if `requested` already holds it, as `en` does `eng`. `requested` is what
+    /// was asked for with `-l`, and is passed on as it is.
+    static func recognitionLanguages(_ requested: String, adding trackLanguage: String?,
+                                     supported: [String] = RecognitionLanguage.supported) -> String {
+        guard let trackLanguage, !trackLanguage.isEmpty else { return requested }
+        guard let identifier = RecognitionLanguage.identifier(for: trackLanguage, supported: supported) else {
+            logger.debug("Leaving out track language \(trackLanguage): Vision does not recognize it")
+            return requested
+        }
+        let alreadyRequested = requested.split(separator: ",").contains {
+            RecognitionLanguage.identifier(for: String($0), supported: supported) == identifier
+        }
+        return alreadyRequested ? requested : "\(requested),\(identifier)"
     }
 
     /// Decodes, recognizes and writes one track, adding its number to `failedTracks` if any step fails.
