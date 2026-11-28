@@ -97,7 +97,8 @@ func ffmpegTakesTheMatroskaLanguageAsTheInternalDecoderDoes() throws {
     let mkv = "\(directory)/languages.mkv"
     let sup = TestFilePaths.sup.path
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: mkvmerge!)
+    let tool = try #require(mkvmerge)
+    process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = ["-q", "-o", mkv, "--language", "0:pt-BR", sup, "--language", "0:und", sup]
     try process.run()
     process.waitUntilExit()
