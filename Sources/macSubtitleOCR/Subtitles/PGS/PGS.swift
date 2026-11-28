@@ -70,7 +70,7 @@ struct PGS {
         }
         // The subtitle on screen, until a display set takes it down or replaces it.
         var showing: Subtitle?
-        while offset + pgsHeaderLength < buffer.count {
+        while offset + pgsHeaderLength <= buffer.count {
             logger.debug("Parsing subtitle at offset: \(offset)")
             guard let subtitle = parseNextSubtitle(buffer, &offset)
             else {
@@ -81,7 +81,9 @@ struct PGS {
                 continue
             }
 
-            // Find the next timestamp to use as our end timestamp
+            // The next display set takes the caption down or replaces it, so it ends there. With no display
+            // set after it, as at the end of the stream, its end is unknown, as in FFmpeg, and is filled in
+            // from the MKV block duration or when the SRT is written.
             let endTimestamp = getSegmentTimestamp(from: buffer, offset: offset)
 
             // Streams send the caption on screen again, typically as an acquisition point, so that a
@@ -113,7 +115,8 @@ struct PGS {
         var startTimestamp: TimeInterval?
 
         while true {
-            guard offset + pgsHeaderLength < buffer.count else {
+            // A segment may end exactly at the end of the stream, as the last end segment does.
+            guard offset + pgsHeaderLength <= buffer.count else {
                 break // End of data
             }
 
@@ -375,10 +378,10 @@ struct PGS {
     }
 
     /// Reads the presentation timestamp from the segment header at `offset`, or nil if the header is
-    /// not fully present. A missing end timestamp is filled in from the following subtitle when the SRT
-    /// is written.
+    /// not fully present, as after the last segment. A missing end timestamp is filled in from the MKV
+    /// block duration, or when the SRT is written.
     private func getSegmentTimestamp(from pointer: UnsafeRawBufferPointer, offset: Int) -> TimeInterval? {
-        guard offset >= 0, offset + 6 <= pointer.count else { return nil }
+        guard offset >= 0, offset + pgsHeaderLength <= pointer.count else { return nil }
         return TimeInterval(pointer.loadUnaligned(fromByteOffset: offset + 2, as: UInt32.self).bigEndian) / 90000
     }
 

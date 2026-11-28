@@ -634,3 +634,68 @@ func epochDisplaySetsMatchFFmpegDecoder(name: String, stream: [UInt8]) throws {
     #expect(decoded == ffmpeg, "\(name)")
 }
 #endif
+
+// Issue #184: a caption in the last display set of the stream, with no clear after it, ended when it
+// started. The final end segment, ending exactly at the end of the stream, was left unread and its
+// timestamp taken as the next display set's, so the cue had no length, and neither the MKV block
+// duration nor the SRT writer's default could give it one.
+
+/// A caption shown at 1 and cleared at 2, then a caption shown at 3 that nothing clears.
+private let unclearedStream: [UInt8] =
+    presentation(at: 1, objects: [(id: 0, x: 100, y: 900)]) + window(at: 1) + palette(at: 1)
+        + object(at: 1, id: 0, width: 4, height: 2, color: 1) + end(at: 1)
+        + presentation(at: 2, state: 0x00, objects: []) + window(at: 2) + end(at: 2)
+        + presentation(at: 3, objects: [(id: 0, x: 100, y: 900)]) + window(at: 3) + palette(at: 3)
+        + object(at: 3, id: 0, width: 4, height: 2, color: 2) + end(at: 3)
+
+@Test func lastCaptionWithoutClearHasNoEnd() throws {
+    let subtitles = try parse(unclearedStream)
+
+    #expect(subtitles.map(\.startTimestamp) == [1, 3])
+    #expect(subtitles.map(\.endTimestamp) == [2, nil])
+    #expect(subtitles.last?.imageData == Data(repeating: 2, count: 8))
+}
+
+@Test func lastCaptionResentWithoutClearHasNoEnd() throws {
+    let resend = presentation(at: 4, state: 0x40, objects: [(id: 0, x: 100, y: 900)]) + window(at: 4)
+        + palette(at: 4) + object(at: 4, id: 0, width: 4, height: 2, color: 2) + end(at: 4)
+    let subtitles = try parse(unclearedStream + resend)
+
+    #expect(subtitles.map(\.startTimestamp) == [1, 3])
+    #expect(subtitles.map(\.endTimestamp) == [2, nil])
+}
+
+@Test(arguments: [1, 6, 12])
+func lastCaptionBeforeTrailingBytesHasNoEnd(trailing: Int) throws {
+    // Fewer bytes than a segment header are no display set, even when they hold a timestamp.
+    let partialHeader = Array(segment(0x16, at: 9).prefix(trailing))
+    let subtitles = try parse(unclearedStream + partialHeader)
+
+    #expect(subtitles.map(\.endTimestamp) == [2, nil])
+}
+
+@Test func lastCaptionWithoutClearGetsDefaultDurationInSRT() throws {
+    let subtitles = try parse(unclearedStream)
+    subtitles[0].text = "One"
+    subtitles[1].text = "Two"
+    let url = URL.temporaryDirectory.appendingPathComponent("macSubtitleOCRTests-\(UUID().uuidString).srt")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try SRT(subtitles: subtitles).write(toFileAt: url)
+
+    #expect(try String(contentsOf: url, encoding: .utf8)
+        == "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n2\n00:00:03,000 --> 00:00:08,000\nTwo\n\n")
+}
+
+#if FFMPEG
+@Test func lastCaptionWithoutClearMatchesFFmpegDecoder() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("pgs-uncleared-\(UUID().uuidString).sup")
+    try Data(unclearedStream).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    let ffmpeg = try FFmpeg(url.path).subtitleTracks.values.first ?? []
+    let decoded = try PGS(url).subtitles
+    #expect(!decoded.isEmpty)
+    #expect(decoded.map(\.startTimestamp) == ffmpeg.map(\.startTimestamp))
+    #expect(decoded.map(\.endTimestamp) == ffmpeg.map(\.endTimestamp))
+}
+#endif
