@@ -12,10 +12,23 @@ import Foundation
 import os
 
 struct FFmpeg {
+    /// The subtitles of one bitmap subtitle stream, numbered and labelled as the internal decoder does.
+    struct Track {
+        /// The number the internal decoder gives the track: its track number in a Matroska file and its
+        /// `index:` in a VobSub idx. In any other input, such as a PGS .sup, it is the stream index.
+        let number: Int
+        /// The language the internal decoder gives the track, else the stream's language tag, if any.
+        let language: String?
+        let subtitles: [Subtitle]
+    }
+
     // MARK: - Properties
 
     private let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "FFmpeg")
+    /// The decoded subtitles of each bitmap subtitle stream, by FFmpeg stream index.
     private(set) var subtitleTracks = [Int: [Subtitle]]()
+    /// The bitmap subtitle tracks that decoded to any subtitles, in track number order.
+    private(set) var tracks: [Track] = []
 
     // MARK: - Lifecycle
 
@@ -55,6 +68,64 @@ struct FFmpeg {
         if !streamsToProcess.isEmpty {
             processSubtitleTracks(fmtCtx: fmtCtx, streams: streamsToProcess)
         }
+
+        let container = Self.containerTracks(fmtCtx!, path: sub)
+        let numbers = Self.trackNumbers(for: Array(subtitleTracks.keys), containerNumbers: container.numbers)
+        tracks = subtitleTracks.map { index, subtitles in
+            let metadata = fmtCtx!.pointee.streams[index]!.pointee.metadata
+            let language = numbers[index] == container.numbers[index] ? container.languages[index] : nil
+            return Track(number: numbers[index]!, language: language ?? Self.language(from: metadata),
+                         subtitles: subtitles)
+        }.sorted { $0.number < $1.number }
+    }
+
+    // MARK: - Track Numbering
+
+    /// The track number of each of `streams`, by stream index: its number in `containerNumbers`, so that
+    /// both decoders name their output files alike. Unless that gives every stream a distinct number, each
+    /// is numbered by its stream index instead.
+    static func trackNumbers(for streams: [Int], containerNumbers: [Int: Int]) -> [Int: Int] {
+        let numbers = streams.compactMap { containerNumbers[$0] }
+        guard numbers.count == streams.count, Set(numbers).count == numbers.count, numbers.allSatisfy({ $0 >= 0 }) else {
+            return Dictionary(uniqueKeysWithValues: streams.map { ($0, $0) })
+        }
+        return Dictionary(uniqueKeysWithValues: streams.map { ($0, containerNumbers[$0]!) })
+    }
+
+    /// The container's own number for each stream, by stream index, where it has one the internal decoder
+    /// uses: the Matroska track number, or the `index:` of a VobSub idx stream. For Matroska, also the
+    /// language the internal decoder reads, as FFmpeg's tag leaves out LanguageBCP47.
+    private static func containerTracks(_ fmtCtx: UnsafeMutablePointer<AVFormatContext>,
+                                        path: String) -> (numbers: [Int: Int], languages: [Int: String]) {
+        let streams = (0 ..< Int(fmtCtx.pointee.nb_streams)).map { fmtCtx.pointee.streams[$0]! }
+        switch String(cString: fmtCtx.pointee.iformat.pointee.name) {
+        case "vobsub":
+            // The demuxer gives each stream the `index:` of its `id:` line as its ID.
+            return (Dictionary(uniqueKeysWithValues: streams.indices.map { ($0, Int(streams[$0].pointee.id)) }), [:])
+        case let name where name.split(separator: ",").contains("matroska"):
+            // The demuxer leaves stream IDs unset, but makes a stream of each TrackEntry, in order. Its
+            // subtitle streams are then the subtitle TrackEntries, unless it passed one over.
+            let subtitleStreams = streams.indices.filter {
+                streams[$0].pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE
+            }
+            guard let parser = try? MKVTrackParser(filePath: path), (try? parser.parseTrackEntries(for: [])) != nil,
+                  parser.subtitleTrackEntryNumbers.count == subtitleStreams.count else {
+                return ([:], [:])
+            }
+            let numbers = Dictionary(uniqueKeysWithValues: zip(subtitleStreams, parser.subtitleTrackEntryNumbers))
+            return (numbers, numbers.compactMapValues { parser.languages[$0] })
+        default:
+            return ([:], [:])
+        }
+    }
+
+    /// The stream's `language` tag, leaving out an empty one and `und`, which says it is not known.
+    private static func language(from metadata: OpaquePointer?) -> String? {
+        guard let entry = av_dict_get(metadata, "language", nil, 0), let value = entry.pointee.value else {
+            return nil
+        }
+        let language = String(cString: value)
+        return language.isEmpty || language == "und" ? nil : language
     }
 
     // MARK: - Methods

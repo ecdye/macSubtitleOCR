@@ -30,6 +30,17 @@ However, you should be able to compile for `x86_64` on you own machine by follow
 
 The format is told by the file extension, in any case (`.SUP` reads the same as `.sup`).
 
+### Output Files
+
+Each subtitle track is written to `track_N.srt` (and `track_N.json` with `--json`) in the output directory, with either decoder:
+
+- `.mkv`, `.mks`: `N` is the Matroska track number, as `mkvinfo` shows it (`mkvmerge` and `mkvextract` count from 0 instead, so their track ID is `N - 1`)
+- `.sub`, `.idx`: `N` is the stream's `index:` in the `.idx`
+- `.sup`: `N` is 0
+- Other formats, read only by the FFmpeg decoder: `N` is the FFmpeg stream index
+
+A track's language, when the file gives one, is added to the OCR languages from `--languages`.
+
 ## Building the Project
 
 > [!IMPORTANT]

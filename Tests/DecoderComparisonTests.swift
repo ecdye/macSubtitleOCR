@@ -248,6 +248,7 @@ private struct TimedOut: Error {
 /// The SRT cues a decoder produced for one track, and how long OCR took for it.
 struct TrackOutput {
     let number: Int
+    let languages: String
     let cues: [SRTCue]
     let ocrSeconds: Double
 }
@@ -304,20 +305,14 @@ struct DecoderRun {
                             settings: ProcessorSettings) async throws -> DecoderRun {
         let clock = ContinuousClock()
         let decodeStart = clock.now
-        // In track number order, which is how the two decoders' tracks are paired. The MKV parser hands its
-        // tracks over in no fixed order.
-        let decoded = try (decoder == .internal ? decodeInternal(sample) : decodeFFmpeg(sample))
-            .sorted { $0.number < $1.number }
+        let decoded = try decoder == .internal ? decodeInternal(sample) : decodeFFmpeg(sample)
         let decodeSeconds = seconds(decodeStart.duration(to: clock.now))
         guard !decoded.isEmpty else { throw NoBitmapTracks() }
 
         var tracks: [TrackOutput] = []
         for track in decoded {
-            // As the CLI does, the internal decoder adds the track's own language and FFmpeg does not.
-            var languages = settings.languages
-            if decoder == .internal, let language = track.language {
-                languages += ",\(language)"
-            }
+            // As the CLI does with either decoder, the track's own language is added to the requested ones.
+            let languages = macSubtitleOCR.recognitionLanguages(settings.languages, adding: track.language)
             let directory = try makeOutputDirectory()
             defer { try? FileManager.default.removeItem(atPath: directory) }
 
@@ -333,7 +328,7 @@ struct DecoderRun {
             try macSubtitleOCRFileHandler(outputDirectory: directory).saveSRTFile(for: result)
             let srt = URL(fileURLWithPath: directory).appendingPathComponent("track_\(track.number).srt")
             let cues = FileManager.default.fileExists(atPath: srt.path) ? try SRTReader.cues(fromFileAt: srt) : []
-            tracks.append(TrackOutput(number: track.number, cues: cues, ocrSeconds: ocrSeconds))
+            tracks.append(TrackOutput(number: track.number, languages: languages, cues: cues, ocrSeconds: ocrSeconds))
         }
         return DecoderRun(decodeSeconds: decodeSeconds, tracks: tracks)
     }
@@ -363,9 +358,7 @@ struct DecoderRun {
     /// Mirrors `processFFmpegDecoder`, stopping before OCR.
     private static func decodeFFmpeg(_ sample: ComparisonSample) throws -> [DecodedTrack] {
         let ffmpeg = try FFmpeg((sample.idx ?? sample.input).path)
-        return ffmpeg.subtitleTracks.sorted { $0.key < $1.key }.map {
-            DecodedTrack(number: $0.key, language: nil, subtitles: $0.value)
-        }
+        return ffmpeg.tracks.map { DecodedTrack(number: $0.number, language: $0.language, subtitles: $0.subtitles) }
     }
 }
 
@@ -450,11 +443,12 @@ struct SampleResult {
     let internalRun: RunOutcome
     let ffmpegRun: RunOutcome
 
-    /// The tracks of the two decoders paired in order: their track numbers differ, FFmpeg numbering
-    /// the streams of a file and the internal decoder using the MKV track number or VobSub stream index.
+    /// The tracks of the two decoders paired by track number, which both take from the container.
     var pairedTracks: [(internal: TrackOutput, ffmpeg: TrackOutput)] {
         guard case let .ran(internalRun) = internalRun, case let .ran(ffmpegRun) = ffmpegRun else { return [] }
-        return Array(zip(internalRun.tracks, ffmpegRun.tracks))
+        return internalRun.tracks.compactMap { internalTrack in
+            ffmpegRun.tracks.first { $0.number == internalTrack.number }.map { (internalTrack, $0) }
+        }
     }
 
     /// Every way the internal decoder did worse than FFmpeg on this input.
@@ -464,12 +458,16 @@ struct SampleResult {
             return ["\(sample.name): FFmpeg decoded it but the internal decoder \(internalRun.status)"]
         }
         var failures: [String] = []
-        if internalRun.tracks.count < ffmpegRun.tracks.count {
-            failures.append("\(sample.name): internal decoded \(internalRun.tracks.count) tracks, " +
-                "FFmpeg \(ffmpegRun.tracks.count)")
+        let internalNumbers = Set(internalRun.tracks.map(\.number))
+        for track in ffmpegRun.tracks where !internalNumbers.contains(track.number) {
+            failures.append("\(sample.name): FFmpeg decoded track \(track.number), the internal decoder did not")
         }
         for (internalTrack, ffmpegTrack) in pairedTracks {
             let label = "\(sample.name) track \(internalTrack.number)"
+            if internalTrack.languages != ffmpegTrack.languages {
+                failures.append("\(label): internal recognized \(internalTrack.languages), " +
+                    "FFmpeg \(ffmpegTrack.languages)")
+            }
             let shortfall = ffmpegTrack.cues.count - internalTrack.cues.count
             let allowed = DecoderComparison.allowedCueShortfall(ffmpegCues: ffmpegTrack.cues.count)
             if shortfall > allowed {
@@ -521,9 +519,9 @@ enum ComparisonReport {
             "",
             "### Internal against FFmpeg",
             "",
-            "Tracks paired in order. Same text: paired cues read identically. Differences are max / mean in ms.",
+            "Tracks paired by number. Same text: paired cues read identically. Differences are max / mean in ms.",
             "",
-            "| Input | Track (int / FFmpeg) | Cues int | Cues FFmpeg | Δ | Paired | Same text | Similarity % | " +
+            "| Input | Track | Cues int | Cues FFmpeg | Δ | Paired | Same text | Similarity % | " +
                 "Start Δ | End Δ |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
         ]
@@ -535,7 +533,7 @@ enum ComparisonReport {
             }
             for (internalTrack, ffmpegTrack) in paired {
                 let score = CueScore(internalTrack.cues, against: ffmpegTrack.cues)
-                lines.append("| \(result.sample.name) | \(internalTrack.number) / \(ffmpegTrack.number) | " +
+                lines.append("| \(result.sample.name) | \(internalTrack.number) | " +
                     "\(score.cues) | \(score.referenceCues) | \(score.cues - score.referenceCues) | \(score.matched) | " +
                     "\(score.exact) | \(format(score.meanSimilarity)) | " +
                     "\(errors(score.maxStartErrorMs, score.meanStartErrorMs)) | " +

@@ -245,6 +245,26 @@ func mkvLanguageAfterCodecID() throws {
     #expect(tracks.map(\.language) == ["spa", "pt-BR"])
 }
 
+/// Issue #96: a TrackEntry with no Language is in English, Language's default in the Matroska spec and what
+/// FFmpeg reports for it, so both decoders recognize the track with the same languages.
+@Test(.timeLimit(.minutes(1)))
+func mkvTrackWithoutLanguageIsEnglish() throws {
+    let path = try syntheticMKV(
+        entries: [
+            element(trackNumberID, [0x01]) + subtitleTrackType + string(codecIDID, "S_HDMV/PGS"),
+            element(trackNumberID, [0x02]) + subtitleTrackType + string(codecIDID, "S_VOBSUB") +
+                string(codecPrivateID, "size: 720x480\n")
+        ],
+        blocks: [pgsBlock(trackNumber: 1), element([0xA3], [0x82, 0x00, 0x00, 0x80], [0x00, 0x04, 0x00, 0x02])])
+    defer { try? FileManager.default.removeItem(atPath: path) }
+
+    let tracks = try parsedTracks(atPath: path)
+    #expect(tracks.map(\.trackNumber) == [1, 2])
+    #expect(tracks.map(\.language) == ["eng", "eng"])
+    let idx = try #require(tracks.last?.idxData)
+    #expect(idx.contains("\nid: eng, index: 0"))
+}
+
 @Test(.timeLimit(.minutes(1)))
 func mkvVobSubLanguageAfterCodecPrivate() throws {
     let path = try syntheticMKV(

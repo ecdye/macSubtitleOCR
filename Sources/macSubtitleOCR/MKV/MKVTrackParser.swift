@@ -14,17 +14,43 @@ class MKVTrackParser: MKVFileHandler {
 
     private(set) var tracks: [MKVTrack] = []
     private var codecPrivate = [Int: String]()
-    private var languages = [Int: String]()
+    /// The language of every track read, by number: LanguageBCP47, else Language, else English.
+    private(set) var languages = [Int: String]()
     /// The time and BlockDuration of each block read, by track.
     private var blockTimes = [Int: [MKVBlockTime]]()
     /// Nanoseconds per Cluster and Block timestamp tick, from the Segment Info.
     private(set) var timestampScale = defaultTimestampScale
     /// Codec IDs of the subtitle tracks that were passed over because they are not ones asked for.
     private(set) var skippedSubtitleCodecs: [String] = []
+    /// The number of every subtitle TrackEntry with a CodecID, whichever codec, in the order the Tracks list them.
+    /// FFmpeg makes a stream of each of them in this order, which is how its decoder learns the track numbers.
+    private(set) var subtitleTrackEntryNumbers: [Int] = []
 
     // MARK: - Functions
 
     func parseTracks(for codecs: [String]) throws {
+        let subtitleTracks = try parseTrackEntries(for: codecs)
+
+        // Go through the tracks by number, as dictionary order changes from run to run.
+        let trackData = extractTrackData(for: subtitleTracks) ?? [:]
+        for (trackNumber, data) in trackData.sorted(by: { $0.key < $1.key }) {
+            if data.isEmpty {
+                print("Found empty track data for track \(trackNumber), skipping track!")
+                continue
+            }
+            tracks.append(MKVTrack(
+                trackNumber: trackNumber,
+                codecID: subtitleTracks[trackNumber]!,
+                trackData: data,
+                idxData: codecPrivate[trackNumber],
+                language: languages[trackNumber],
+                blockTimes: blockTimes[trackNumber] ?? []))
+        }
+    }
+
+    /// Reads the Tracks element, returning the codec ID of each track, by number, whose codec is one of
+    /// `codecs`. Reads no Cluster.
+    func parseTrackEntries(for codecs: [String]) throws -> [Int: String] {
         guard findElement(withID: EBML.segmentID) as? (UInt64, UInt32) != nil else {
             throw macSubtitleOCRError.invalidInputFile("MKV segment element not found in file")
         }
@@ -50,22 +76,7 @@ class MKVTrackParser: MKVFileHandler {
                 fileHandle.seek(toFileOffset: fileHandle.offsetInFile + elementSize)
             }
         }
-
-        // Go through the tracks by number, as dictionary order changes from run to run.
-        let trackData = extractTrackData(for: subtitleTracks) ?? [:]
-        for (trackNumber, data) in trackData.sorted(by: { $0.key < $1.key }) {
-            if data.isEmpty {
-                print("Found empty track data for track \(trackNumber), skipping track!")
-                continue
-            }
-            tracks.append(MKVTrack(
-                trackNumber: trackNumber,
-                codecID: subtitleTracks[trackNumber]!,
-                trackData: data,
-                idxData: codecPrivate[trackNumber],
-                language: languages[trackNumber],
-                blockTimes: blockTimes[trackNumber] ?? []))
-        }
+        return subtitleTracks
     }
 
     func extractTrackData(for tracks: [Int: String]) -> [Int: Data]? {
@@ -202,6 +213,7 @@ class MKVTrackParser: MKVFileHandler {
     /// VobSub index once the whole entry is read.
     private func parseTrackEntry(for codecs: [String], until endOfEntryOffset: UInt64) -> (Int, String)? {
         var trackNumber: Int?
+        var trackType: UInt64?
         var codecID: String?
         var language: String?
         var languageBCP47: String?
@@ -213,8 +225,8 @@ class MKVTrackParser: MKVFileHandler {
             case EBML.trackNumberID:
                 trackNumber = readUnsignedInteger(ofSize: elementSize).flatMap { $0 > 0 ? Int(exactly: $0) : nil }
                 logger.debug("Found track number: \(String(describing: trackNumber))")
-            case EBML.trackTypeID: // Unused by us, left for debugging
-                let trackType = readUnsignedInteger(ofSize: elementSize)
+            case EBML.trackTypeID:
+                trackType = readUnsignedInteger(ofSize: elementSize)
                 logger.debug("Found track type: \(String(describing: trackType))")
             case EBML.codecID:
                 codecID = readString(ofSize: elementSize)
@@ -234,17 +246,19 @@ class MKVTrackParser: MKVFileHandler {
         }
 
         guard let trackNumber, let codecID else { return nil }
+        if trackType == 0x11 { // TrackType subtitle
+            subtitleTrackEntryNumbers.append(trackNumber)
+        }
 
-        // LanguageBCP47 takes precedence over Language when both are present.
-        let trackLanguage = languageBCP47 ?? language
+        // LanguageBCP47 takes precedence over Language when both are present. A track with neither is in
+        // English: that is Language's default in the Matroska spec, and what FFmpeg reports for it.
+        let trackLanguage = languageBCP47 ?? language ?? "eng"
         languages[trackNumber] = trackLanguage
 
         if codecID == "S_VOBSUB", let privateData {
             var idx = "# VobSub index file, v7 (do not modify this line!)\n" + privateData
-            if let trackLanguage {
-                idx.append("langidx: 0\n")
-                idx.append("\nid: \(trackLanguage), index: 0")
-            }
+            idx.append("langidx: 0\n")
+            idx.append("\nid: \(trackLanguage), index: 0")
             codecPrivate[trackNumber] = idx
         }
 
