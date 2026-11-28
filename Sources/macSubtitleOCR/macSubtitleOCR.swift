@@ -143,14 +143,16 @@ struct macSubtitleOCR: AsyncParsableCommand {
         }
         let ffmpeg = try FFmpeg(ffmpegInput)
 
-        if ffmpeg.subtitleTracks.isEmpty {
+        if ffmpeg.tracks.isEmpty {
             throw macSubtitleOCRError.invalidInputFile("No bitmap subtitles found in \(input)")
         }
 
-        for (trackNumber, subtitles) in ffmpeg.subtitleTracks.sorted(by: { $0.key < $1.key }) {
-            logger.debug("Processing subtitle track: \(trackNumber)")
-            await processTrack(trackNumber, languages: options.languages, writingTo: fileHandler,
-                               failedTracks: &failedTracks) { subtitles }
+        // Numbered and given their language as the internal decoder does, so either decoder writes the
+        // same files for the same input.
+        for track in ffmpeg.tracks {
+            logger.debug("Processing subtitle track: \(track.number)")
+            await processTrack(track.number, languages: languages(adding: track.language), writingTo: fileHandler,
+                               failedTracks: &failedTracks) { track.subtitles }
         }
 
         return failedTracks
@@ -163,8 +165,14 @@ struct macSubtitleOCR: AsyncParsableCommand {
     /// carrying the languages of the tracks before it, so in a file with several subtitle tracks the
     /// later ones are recognized with the earlier tracks' languages taking priority.
     private func languages(adding trackLanguage: String?) -> String {
-        guard let trackLanguage else { return options.languages }
-        return "\(options.languages),\(trackLanguage)"
+        Self.recognitionLanguages(options.languages, adding: trackLanguage)
+    }
+
+    /// `requested` plus `trackLanguage`, unless the track has none or it is `und`, which says it is not known.
+    /// FFmpeg leaves `und` out of a stream's tags, so dropping it here keeps both decoders' languages alike.
+    static func recognitionLanguages(_ requested: String, adding trackLanguage: String?) -> String {
+        guard let trackLanguage, !trackLanguage.isEmpty, trackLanguage != "und" else { return requested }
+        return "\(requested),\(trackLanguage)"
     }
 
     /// Decodes, recognizes and writes one track, adding its number to `failedTracks` if any step fails.
