@@ -273,7 +273,7 @@ struct SubtitleProcessor {
                 let observations = await read(page.image)
                 var text = ""
                 var lines: [SubtitleLine] = []
-                processRecognizedText(observations, &text, &lines, page, CGSize(width: image.width, height: image.height))
+                processRecognizedText(observations, &text, &lines, page)
                 return (text, lines)
             }
         }
@@ -357,10 +357,10 @@ struct SubtitleProcessor {
     }
 
     /// Collect the lines recognized in `page`, with their boxes in the pixels of the subtitle it was
-    /// drawn from, which is `size`.
+    /// drawn from, measured from the top left.
     @available(macOS 15.0, *)
     private func processRecognizedText(_ result: [RecognizedTextObservation]?, _ text: inout String,
-                                       _ lines: inout [SubtitleLine], _ page: PreparedImage, _ size: CGSize) {
+                                       _ lines: inout [SubtitleLine], _ page: PreparedImage) {
         let pageSize = CGSize(width: page.image.width, height: page.image.height)
         text = result?.compactMap { observation in
             let candidates = observation.topCandidates(candidatesToConsider)
@@ -375,7 +375,7 @@ struct SubtitleProcessor {
                 confidence: confidence,
                 x: max(0, Int(rect.minX)),
                 width: Int(rect.size.width),
-                y: max(0, Int(size.height - rect.minY - rect.size.height)),
+                y: max(0, Int(rect.minY)),
                 height: Int(rect.size.height),
                 alternates: alternates)
             lines.append(line)

@@ -327,3 +327,23 @@ private func renderedSubtitle(_ text: String, index: Int, pointSize: CGFloat = 4
     #expect(prepared.original(CGRect(x: 36, y: 56, width: 10, height: 10))
         == CGRect(x: 10, y: 20, width: 5, height: 5))
 }
+
+/// Every line's box is measured from the top of the subtitle, so the lines of a subtitle are listed
+/// with their `y` increasing.
+@Test func lineBoxesAreMeasuredFromTheTop() async throws {
+    let outputPath = try makeOutputDirectory()
+    var runner = try macSubtitleOCR.parse([TestFilePaths.sup.path, outputPath, "--json", "--max-threads", "2"])
+    await runner.run()
+
+    let data = try Data(contentsOf: URL(fileURLWithPath: "\(outputPath)/track_0.json"))
+    let images = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+    var multiline = 0
+    for image in images {
+        let lines = try #require(image["lines"] as? [[String: Any]])
+        guard lines.count > 1 else { continue }
+        multiline += 1
+        let tops = try lines.map { try #require($0["y"] as? Int) }
+        #expect(tops == tops.sorted() && Set(tops).count == tops.count, "image \(image["image"] ?? "?"): \(tops)")
+    }
+    #expect(multiline > 0)
+}
