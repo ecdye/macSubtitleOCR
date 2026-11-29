@@ -111,12 +111,120 @@ func ffmpegTakesTheMatroskaLanguageAsTheInternalDecoderDoes() throws {
 
 /// Streams the container does not number, or numbers alike, are numbered by stream index.
 @Test func streamsWithoutDistinctContainerNumbersAreNumberedByStreamIndex() {
-    #expect(FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5, 1: 6, 2: 7]) == [0: 5, 2: 7])
-    #expect(FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5, 2: 5]) == [0: 0, 2: 2])
-    #expect(FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5]) == [0: 0, 2: 2])
-    #expect(FFmpeg.trackNumbers(for: [1], containerNumbers: [1: -1]) == [1: 1])
-    #expect(FFmpeg.trackNumbers(for: [0], containerNumbers: [:]) == [0: 0])
+    #expect(FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5, 1: 6, 2: 7]).numbers == [0: 5, 2: 7])
+    #expect(FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5, 2: 5]).numbers == [0: 0, 2: 2])
+    #expect(FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5]).numbers == [0: 0, 2: 2])
+    #expect(FFmpeg.trackNumbers(for: [1], containerNumbers: [1: -1]).numbers == [1: 1])
+    #expect(FFmpeg.trackNumbers(for: [0], containerNumbers: [:]).numbers == [0: 0])
+    #expect(FFmpeg.trackNumbers(for: [0], containerNumbers: nil).numbers == [0: 0])
 }
+
+// Issue #191: falling back to stream index named the output files differently from the internal decoder
+// without saying so.
+
+/// Falling back to stream index is reported when the container numbers its streams, as Matroska and
+/// VobSub do, but not for one such as a PGS .sup that has no numbers to fall back from.
+@Test func fallingBackToStreamIndexIsReported() {
+    #expect(!FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5, 2: 7]).fellBack)
+    #expect(FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5, 2: 5]).fellBack)
+    #expect(FFmpeg.trackNumbers(for: [0, 2], containerNumbers: [0: 5]).fellBack)
+    #expect(FFmpeg.trackNumbers(for: [1], containerNumbers: [1: -1]).fellBack)
+    // A Matroska file whose subtitle TrackEntries could not be matched to FFmpeg's streams.
+    #expect(FFmpeg.trackNumbers(for: [0], containerNumbers: [:]).fellBack)
+    #expect(!FFmpeg.trackNumbers(for: [0], containerNumbers: nil).fellBack)
+    #expect(!FFmpeg.trackNumbers(for: [], containerNumbers: [:]).fellBack)
+}
+
+/// Only a VobSub stream repeating an earlier stream's `index:` continues it; Matroska tracks never merge.
+@Test func onlyRepeatedVobSubIndexesContinueAStream() {
+    let vobSub = FFmpeg.ContainerTracks(numbers: [0: 0, 1: 1, 2: 0], mergesRepeatedNumbers: true)
+    #expect(FFmpeg.streamContinued(by: 2, in: vobSub, among: [0, 1]) == 0)
+    #expect(FFmpeg.streamContinued(by: 1, in: vobSub, among: [0]) == nil)
+    #expect(FFmpeg.streamContinued(by: 0, in: vobSub, among: []) == nil)
+    let matroska = FFmpeg.ContainerTracks(numbers: [0: 3, 1: 3])
+    #expect(FFmpeg.streamContinued(by: 1, in: matroska, among: [0]) == nil)
+}
+
+/// An idx that lists `index: 0` again after another stream gives one track 0 with every cue of both
+/// blocks, with either decoder. FFmpeg's demuxer before 9.0 makes a new stream with the same ID there,
+/// which split the track in two and numbered every track by stream index.
+@Test func repeatedVobSubIndexIsOneTrackWithBothDecoders() throws {
+    let directory = try makeOutputDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    // Stream 1 takes one subtitle of sintel.sub, whose packets all belong to stream 0, so neither decoder
+    // gets anything from it.
+    let files = try sintelVobSub(in: directory) { position in
+        switch position {
+        case 0: "id: en, index: 0"
+        case 13: "id: de, index: 1"
+        case 14: "id: fr, index: 0"
+        default: nil
+        }
+    }
+
+    let internalTrack = try #require(VobSub(files.sub, files.idx).tracks.first)
+    let ffmpegTracks = try FFmpeg(files.idx.path).tracks
+    #expect(internalTrack.index == 0)
+    #expect(internalTrack.language == "en")
+    #expect(ffmpegTracks.map(\.number) == [0])
+    #expect(ffmpegTracks.map(\.language) == ["en"])
+    let cues = try #require(ffmpegTracks.first).subtitles.map(Cue.init)
+    #expect(cues.count == 25)
+    #expect(cues == internalTrack.subtitles.map(Cue.init))
+}
+
+/// A cue's place and timing, which both decoders give alike.
+private struct Cue: Equatable {
+    var start: TimeInterval?
+    var end: TimeInterval?
+
+    init(_ subtitle: Subtitle) {
+        start = subtitle.startTimestamp.map { ($0 * 1000).rounded() }
+        end = subtitle.endTimestamp.map { ($0 * 1000).rounded() }
+    }
+}
+#endif
+
+/// The internal decoder gives VobSub tracks in index order, as the FFmpeg decoder does, whatever order
+/// the idx lists them in.
+@Test func vobSubTracksAreInIndexOrder() throws {
+    let directory = try makeOutputDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let files = try sintelVobSub(in: directory) { position in
+        switch position {
+        case 0: "id: en, index: 1"
+        case 1: "id: en, index: 0"
+        default: nil
+        }
+    }
+    #expect(try VobSub(files.sub, files.idx).tracks.map(\.index) == [0, 1])
+}
+
+/// Copies sintel.sub and sintel.idx into `directory`, with the `id:` line of sintel.idx dropped and the line
+/// `idLine` gives, if any, put before each `timestamp:` line, numbered from 0.
+private func sintelVobSub(in directory: String,
+                          idLine: (Int) -> String?) throws -> (sub: URL, idx: URL) {
+    let resources = try #require(Bundle.module.resourceURL)
+    let sub = URL(fileURLWithPath: directory).appendingPathComponent("movie.sub")
+    let idx = URL(fileURLWithPath: directory).appendingPathComponent("movie.idx")
+    try FileManager.default.copyItem(at: resources.appendingPathComponent("sintel.sub"), to: sub)
+    let original = try String(contentsOf: resources.appendingPathComponent("sintel.idx"), encoding: .utf8)
+    var lines: [String] = []
+    var position = 0
+    for line in original.split(separator: "\n", omittingEmptySubsequences: false) where !line.hasPrefix("id:") {
+        if line.hasPrefix("timestamp:") {
+            if let id = idLine(position) {
+                lines.append(id)
+            }
+            position += 1
+        }
+        lines.append(String(line))
+    }
+    try lines.joined(separator: "\n").write(to: idx, atomically: true, encoding: .utf8)
+    return (sub, idx)
+}
+
+#if FFMPEG
 
 /// Both decoders write the same SRT files for the same input.
 @Test func bothDecodersWriteTheSameFiles() async throws {
