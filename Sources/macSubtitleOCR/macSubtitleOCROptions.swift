@@ -38,6 +38,9 @@ struct Options: ParsableArguments {
     var ffmpegDecoder = false
     #endif
 
+    @Flag(help: "Only OCR forced subtitles, such as translations of signs or foreign dialogue")
+    var forcedOnly = false
+
     @Flag(help: "Disable correction of 'l' to 'I' in OCR results")
     var disableICorrection = false
 

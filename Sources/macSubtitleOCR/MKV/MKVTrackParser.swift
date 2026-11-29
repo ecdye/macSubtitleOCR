@@ -16,6 +16,8 @@ class MKVTrackParser: MKVFileHandler {
     private var codecPrivate = [Int: String]()
     /// The language of every track read, by number: LanguageBCP47, else Language, else English.
     private(set) var languages = [Int: String]()
+    /// The number of every track read whose FlagForced is set: every subtitle of it is forced.
+    private(set) var forcedTracks = Set<Int>()
     /// The time and BlockDuration of each block read, by track.
     private var blockTimes = [Int: [MKVBlockTime]]()
     /// Nanoseconds per Cluster and Block timestamp tick, from the Segment Info.
@@ -44,6 +46,7 @@ class MKVTrackParser: MKVFileHandler {
                 trackData: data,
                 idxData: codecPrivate[trackNumber],
                 language: languages[trackNumber],
+                isForced: forcedTracks.contains(trackNumber),
                 blockTimes: blockTimes[trackNumber] ?? []))
         }
     }
@@ -207,6 +210,7 @@ class MKVTrackParser: MKVFileHandler {
         var language: String?
         var languageBCP47: String?
         var privateData: String?
+        var isForced = false
 
         while file.offsetInFile < endOfEntryOffset, let (elementID, elementSize) = tryParseElement() {
             let endOfElementOffset = file.offsetInFile + elementSize
@@ -228,6 +232,8 @@ class MKVTrackParser: MKVFileHandler {
                 logger.debug("Found BCP 47 language: \(String(describing: languageBCP47))")
             case EBML.codecPrivate:
                 privateData = readString(ofSize: elementSize)
+            case EBML.flagForced:
+                isForced = readUnsignedInteger(ofSize: elementSize).map { $0 != 0 } ?? false
             default:
                 break
             }
@@ -243,6 +249,9 @@ class MKVTrackParser: MKVFileHandler {
         // English: that is Language's default in the Matroska spec, and what FFmpeg reports for it.
         let trackLanguage = languageBCP47 ?? language ?? "eng"
         languages[trackNumber] = trackLanguage
+        if isForced {
+            forcedTracks.insert(trackNumber)
+        }
 
         if codecID == "S_VOBSUB", let privateData {
             var idx = "# VobSub index file, v7 (do not modify this line!)\n" + privateData

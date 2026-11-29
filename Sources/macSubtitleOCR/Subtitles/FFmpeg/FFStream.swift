@@ -21,6 +21,12 @@ final class FFStream {
     /// The timestamp of the last packet read, in `timeBase`, for a subtitle the decoder gives up when
     /// flushed without a timestamp of its own. `Int64.min` is AV_NOPTS_VALUE.
     var lastPacketPTS = Int64.min
+    /// Whether the container marks the whole stream as forced, as Matroska's FlagForced does, so that every
+    /// subtitle of it is forced.
+    let isForcedTrack: Bool
+    /// Whether only forced bitmaps are kept, for `--forced-only`. Never set for a forced stream, which is
+    /// decoded whole.
+    let forcedOnly: Bool
 
     /// Whether a stream with these parameters holds bitmap subtitles, the only kind that is OCR'd.
     static func isBitmapSubtitle(_ codecParameters: UnsafePointer<AVCodecParameters>) -> Bool {
@@ -32,8 +38,15 @@ final class FFStream {
     }
 
     /// Finds and opens a decoder for the stream, throwing `SetupError` if any step fails.
-    init(codecParameters: UnsafePointer<AVCodecParameters>, timeBase: AVRational) throws {
+    ///
+    /// With `forcedOnly`, unless the stream is forced, the decoder is opened with `forced_subs_only`: the
+    /// DVD subtitle decoder then gives nothing for a subpicture that is not forced, and the PGS decoder
+    /// leaves the objects that are not forced fully transparent.
+    init(codecParameters: UnsafePointer<AVCodecParameters>, timeBase: AVRational, isForcedTrack: Bool = false,
+         forcedOnly: Bool = false) throws {
         self.timeBase = timeBase
+        self.isForcedTrack = isForcedTrack
+        self.forcedOnly = forcedOnly && !isForcedTrack
         let codecID = codecParameters.pointee.codec_id
         let name = String(cString: avcodec_get_name(codecID))
         guard let codec = avcodec_find_decoder(codecID) else {
@@ -51,7 +64,13 @@ final class FFStream {
         // Packets are timed in the stream's time base. Without it, the decoder cannot rescale their
         // timestamps into AVSubtitle.pts, nor turn packet durations into end times.
         context.pointee.pkt_timebase = timeBase
-        result = avcodec_open2(context, codec, nil)
+        var options: OpaquePointer?
+        defer { av_dict_free(&options) }
+        if self.forcedOnly {
+            // Decoders without the option, such as the DVB subtitle decoder, leave it unused.
+            av_dict_set(&options, "forced_subs_only", "1", 0)
+        }
+        result = avcodec_open2(context, codec, &options)
         guard result >= 0 else {
             throw SetupError(description: "could not open the \(name) decoder: \(Self.errorString(result))")
         }

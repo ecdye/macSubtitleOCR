@@ -111,12 +111,12 @@ struct macSubtitleOCR: AsyncParsableCommand {
                         try mkvStream.saveSubtitleTrackData(track,
                                                             outputDirectory: URL(fileURLWithPath: outputDirectory))
                     }
-                    return try track.subtitles()
+                    return try track.subtitles(forcedOnly: options.forcedOnly)
                 }
             }
         case let .pgs(url):
             // Open the PGS data stream
-            let PGS = try PGS(url)
+            let PGS = try PGS(url, forcedOnly: options.forcedOnly)
             await processTrack(0, languages: options.languages, writingTo: fileHandler,
                                failedTracks: &failedTracks) { PGS.subtitles }
         }
@@ -143,9 +143,14 @@ struct macSubtitleOCR: AsyncParsableCommand {
         if inputURL.pathExtension.lowercased() == "sub", let idx = macSubtitleOCRInput.vobSubIndex(for: inputURL) {
             ffmpegInput = idx.path
         }
-        let ffmpeg = try FFmpeg(ffmpegInput)
+        let ffmpeg = try FFmpeg(ffmpegInput, forcedOnly: options.forcedOnly)
 
         if ffmpeg.tracks.isEmpty {
+            // As the internal decoder passes over a track with no forced subtitles, not failing the run.
+            if options.forcedOnly, ffmpeg.bitmapStreamCount > 0 {
+                print("No forced subtitles found in \(input), skipping it...", to: &stderr)
+                return failedTracks
+            }
             throw macSubtitleOCRError.invalidInputFile("No bitmap subtitles found in \(input)")
         }
 
@@ -193,12 +198,21 @@ struct macSubtitleOCR: AsyncParsableCommand {
     ///
     /// The track's SRT, and its JSON when asked for, are written as soon as it is done, so a later track
     /// that fails, or a run that is stopped, does not lose it. A track that fails is reported on stderr and
-    /// the other tracks are processed all the same.
+    /// the other tracks are processed all the same. With `--forced-only`, only the track's forced subtitles
+    /// are recognized, and a track with none is passed over.
     private func processTrack(_ trackNumber: Int, languages: String, writingTo fileHandler: macSubtitleOCRFileHandler,
                               failedTracks: inout [Int], decode: () throws -> [Subtitle]) async {
         do {
-            let subtitles = try decode()
-            let result = try await processSubtitle(subtitles, trackNumber: trackNumber, languages: languages)
+            var subtitles = try decode()
+            if options.forcedOnly {
+                subtitles = subtitles.forcedSubtitles()
+                guard !subtitles.isEmpty else {
+                    print("Track \(trackNumber) has no forced subtitles, skipping it...", to: &stderr)
+                    return
+                }
+            }
+            var result = try await processSubtitle(subtitles, trackNumber: trackNumber, languages: languages)
+            result.forcedIndices = Set(subtitles.filter(\.isForced).map(\.index))
             try autoreleasepool {
                 try fileHandler.saveSRTFile(for: result)
                 if options.json {

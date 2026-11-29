@@ -22,6 +22,8 @@ struct DecodedSubtitleFrame {
         var indices: Data
         /// RGBA entries, four bytes per color.
         var palette: [UInt8]
+        /// Whether the bitmap is forced, as FFmpeg's `AV_SUBTITLE_FLAG_FORCED` marks it.
+        var isForced = false
     }
 
     /// Presentation time of the frame, in seconds.
@@ -96,7 +98,8 @@ enum SubtitleTimeline {
     /// Draws every rect of a frame onto one bitmap, in its place on screen.
     ///
     /// OCR then reads the lines top to bottom as they are displayed, whatever order they were listed in.
-    /// Each rect may bring its own palette, so the colors are merged into one.
+    /// Each rect may bring its own palette, so the colors are merged into one. The bitmap is forced if any
+    /// rect is.
     static func composite(_ rects: [DecodedSubtitleFrame.Rect]) -> Subtitle {
         let minX = rects.map(\.x).min()!
         let minY = rects.map(\.y).min()!
@@ -124,8 +127,11 @@ enum SubtitleTimeline {
             }
         }
 
-        return Subtitle(index: 0, imageXOffset: minX, imageYOffset: minY, imageWidth: width, imageHeight: height,
-                        imageData: pixels, imagePalette: palette.colors, numberOfColors: palette.colors.count / 4)
+        let subtitle = Subtitle(index: 0, imageXOffset: minX, imageYOffset: minY, imageWidth: width,
+                                imageHeight: height, imageData: pixels, imagePalette: palette.colors,
+                                numberOfColors: palette.colors.count / 4)
+        subtitle.isForced = rects.contains(where: \.isForced)
+        return subtitle
     }
 }
 

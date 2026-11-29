@@ -310,7 +310,7 @@ struct VobSubParser {
             }
             switch command {
             case 0x00:
-                break // Forced display: shown whatever the player's subtitle setting.
+                subtitle.isForced = true // Forced display: shown whatever the player's subtitle setting.
             case 0x01:
                 subtitle.startTimestamp = time
             case 0x02:

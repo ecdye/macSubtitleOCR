@@ -41,6 +41,18 @@ Each subtitle track is written to `track_N.srt` (and `track_N.json` with `--json
 
 A track's language, when the file gives one, is added to the OCR languages from `--languages`.
 
+### Forced Subtitles
+
+Forced subtitles are the ones a player shows even with subtitles turned off, such as translations of signs or of dialogue in another language.
+With `--forced-only`, only those are recognized, with either decoder, and a track with none writes no files.
+A subtitle is forced when:
+
+- PGS: an object of its display set has the forced flag. With `--forced-only`, a display set showing forced and other objects together is recognized with only its forced objects, and one showing none takes the caption before it off the screen, as FFmpeg's `forced_subs_only` shows them
+- VobSub: its subpicture has the forced display command
+- `.mkv`, `.mks`: its track has `FlagForced` set, which makes every subtitle of the track forced, whatever its own flags
+
+With `--json`, each forced subtitle's entry has `"forced": true`; other entries have no `forced` key.
+
 ## Building the Project
 
 > [!IMPORTANT]

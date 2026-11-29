@@ -29,10 +29,14 @@ struct FFmpeg {
     private(set) var subtitleTracks = [Int: [Subtitle]]()
     /// The bitmap subtitle tracks that decoded to any subtitles, in track number order.
     private(set) var tracks: [Track] = []
+    /// How many bitmap subtitle streams were decoded, whether or not they gave any subtitles.
+    private(set) var bitmapStreamCount = 0
 
     // MARK: - Lifecycle
 
-    init(_ sub: String) throws {
+    /// Decodes every bitmap subtitle stream of `sub`. With `forcedOnly`, only the forced bitmaps of each
+    /// stream are kept, unless the container marks the whole stream as forced.
+    init(_ sub: String, forcedOnly: Bool = false) throws {
         var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
 
         // Open the input file
@@ -57,14 +61,16 @@ struct FFmpeg {
                 continue
             }
             do {
-                streamsToProcess[i] = try FFStream(codecParameters: codecParameters,
-                                                   timeBase: stream.pointee.time_base)
+                streamsToProcess[i] = try FFStream(
+                    codecParameters: codecParameters, timeBase: stream.pointee.time_base,
+                    isForcedTrack: stream.pointee.disposition & AV_DISPOSITION_FORCED != 0, forcedOnly: forcedOnly)
             } catch {
                 print("Warning: skipping subtitle stream \(i): \(error)", to: &stderr)
                 stream.pointee.discard = AVDISCARD_ALL
             }
         }
 
+        bitmapStreamCount = streamsToProcess.count
         if !streamsToProcess.isEmpty {
             processSubtitleTracks(fmtCtx: fmtCtx, streams: streamsToProcess)
         }
@@ -189,10 +195,15 @@ struct FFmpeg {
             ? convertToTimeInterval(subtitle.pts, timeBase: AVRational(num: 1, den: AV_TIME_BASE))
             : convertToTimeInterval(packetPTS, timeBase: stream.timeBase)
 
-        // A frame with no rects is kept: it is what takes the caption before it off the screen.
+        // A frame with no rects is kept: it is what takes the caption before it off the screen. So is one whose
+        // rects are all left out for not being forced, as the PGS decoder leaves them transparent.
         var rects: [DecodedSubtitleFrame.Rect] = []
         for i in 0 ..< Int(subtitle.num_rects) {
-            if let rect = extractRect(subtitle.rects[i]!) {
+            let avRect = subtitle.rects[i]!
+            let isForced = stream.isForcedTrack || avRect.pointee.flags & AV_SUBTITLE_FLAG_FORCED != 0
+            guard isForced || !stream.forcedOnly else { continue }
+            if var rect = extractRect(avRect) {
+                rect.isForced = isForced
                 rects.append(rect)
             }
         }
