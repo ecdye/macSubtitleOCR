@@ -89,3 +89,122 @@ func requestedLanguageIsNotRepeated(track: String) {
         == "zh-Hant,zh-Hans")
     #expect(macSubtitleOCR.recognitionLanguages("zh-Hans", adding: "zho", supported: supported) == "zh-Hans")
 }
+
+// Issue #196: `-l` values reached Vision as they were typed, so `-l eng` or `-l fre` asked for a language
+// Vision does not know, and with `--fast-mode` languages only the accurate recognizer supports went unnoticed.
+
+/// What Vision's fast recognizer listed on macOS 26.
+private let fastVisionLanguages = ["en-US", "fr-FR", "it-IT", "de-DE", "es-ES", "pt-BR"]
+
+/// Each `-l` value is written as Vision names it, whatever form it is given in.
+@Test(arguments: [
+    ("eng", ["en-US"]), ("en", ["en-US"]), ("en-US", ["en-US"]), ("fre", ["fr-FR"]), ("fra", ["fr-FR"]),
+    ("zh", ["zh-Hans"]), ("zh-Hant", ["zh-Hant"]), ("en,fre,ger", ["en-US", "fr-FR", "de-DE"]),
+    (" en , ja ", ["en-US", "ja-JP"]), ("fr,en", ["fr-FR", "en-US"])
+])
+func requestedLanguageIsWrittenAsVisionNamesIt(option: String, identifiers: [String]) {
+    let (requested, warnings) = RecognitionLanguage.requested(option, supported: visionLanguages)
+    #expect(requested == identifiers)
+    #expect(warnings.isEmpty)
+}
+
+/// `-l eng` turns on the English "I" correction, which looks for `en` in the languages.
+@Test(arguments: ["en", "eng", "en-US"])
+func requestedEnglishStillReadsAsEnglish(option: String) {
+    let languages = RecognitionLanguage.requested(option, supported: visionLanguages).identifiers
+        .joined(separator: ",")
+    #expect(languages == "en-US")
+    #expect(languages.contains("en"))
+}
+
+/// A language asked for twice, in any form, is passed once.
+@Test func requestedLanguageIsPassedOnce() {
+    let (requested, warnings) = RecognitionLanguage.requested("en,eng,en-US,fre,fra", supported: visionLanguages)
+    #expect(requested == ["en-US", "fr-FR"])
+    #expect(warnings.isEmpty)
+}
+
+/// A value Vision does not recognize is left out with a warning naming it.
+@Test func unknownRequestedLanguageIsLeftOutWithWarning() {
+    let (requested, warnings) = RecognitionLanguage.requested("en,xyz,heb", supported: visionLanguages)
+    #expect(requested == ["en-US"])
+    #expect(warnings.count == 2)
+    #expect(warnings.first?.contains("'xyz'") == true)
+    #expect(warnings.last?.contains("'heb'") == true)
+}
+
+/// Empty values, as in `en,` or `en,,fr`, are passed over without a warning.
+@Test func emptyRequestedValuesAreIgnored() {
+    let (requested, warnings) = RecognitionLanguage.requested("en,,fr,", supported: visionLanguages)
+    #expect(requested == ["en-US", "fr-FR"])
+    #expect(warnings.isEmpty)
+}
+
+/// When nothing asked for can be recognized, English is used, and said so.
+@Test(arguments: ["xyz", "und", "", ",", "tlh,heb"])
+func noRecognizableRequestedLanguageFallsBackToEnglish(option: String) {
+    let (requested, warnings) = RecognitionLanguage.requested(option, supported: visionLanguages)
+    #expect(requested == ["en-US"])
+    #expect(warnings.last?.contains("using en-US") == true)
+}
+
+/// In fast mode, a language only the accurate recognizer supports is left out, with a warning saying so.
+@Test func fastModeLeavesOutAccurateOnlyLanguages() {
+    let (requested, warnings) = RecognitionLanguage.requested(
+        "en,ja,zh,xyz", supported: fastVisionLanguages, accurate: visionLanguages)
+    #expect(requested == ["en-US"])
+    #expect(warnings.count == 3)
+    guard warnings.count == 3 else { return }
+    #expect(warnings[0].contains("'ja'") && warnings[0].contains("fast mode"))
+    #expect(warnings[1].contains("'zh'") && warnings[1].contains("fast mode"))
+    #expect(warnings[2].contains("'xyz'") && !warnings[2].contains("fast mode"))
+}
+
+/// In fast mode, the languages it does support are kept.
+@Test func fastModeKeepsItsLanguages() {
+    let (requested, warnings) = RecognitionLanguage.requested(
+        "eng,fre,ita,ger,spa,por", supported: fastVisionLanguages, accurate: visionLanguages)
+    #expect(requested == fastVisionLanguages)
+    #expect(warnings.isEmpty)
+}
+
+/// In fast mode, with nothing it supports asked for, English is used.
+@Test func fastModeWithNoSupportedLanguageFallsBackToEnglish() {
+    let (requested, warnings) = RecognitionLanguage.requested(
+        "ja", supported: fastVisionLanguages, accurate: visionLanguages)
+    #expect(requested == ["en-US"])
+    #expect(warnings.count == 2)
+}
+
+/// A track language is not added again once the `-l` languages are mapped, nor in fast mode one it lacks.
+@Test func trackLanguageIsDedupedAgainstMappedRequest() {
+    let requested = RecognitionLanguage.requested("eng,fre", supported: visionLanguages).identifiers
+        .joined(separator: ",")
+    #expect(requested == "en-US,fr-FR")
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "fra", supported: visionLanguages) == requested)
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "en", supported: visionLanguages) == requested)
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "jpn", supported: visionLanguages)
+        == "en-US,fr-FR,ja-JP")
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "jpn", supported: fastVisionLanguages)
+        == requested)
+}
+
+/// The CLI maps `-l` with the list of the recognizer in use.
+@Test func cliMapsRequestedLanguages() {
+    #expect(macSubtitleOCR.requestedLanguages("eng,fre", fastMode: false).languages == "en-US,fr-FR")
+    #expect(macSubtitleOCR.requestedLanguages("en", fastMode: true).languages == "en-US")
+}
+
+/// The fast fallback names only languages the accurate one has too, as Vision names them.
+@Test func fastFallbackIsVisionsOwnIdentifiers() {
+    #expect(RecognitionLanguage.fastFallback == fastVisionLanguages)
+    #expect(Set(RecognitionLanguage.fastFallback).isSubset(of: RecognitionLanguage.fallback))
+}
+
+/// The fast list this Mac's Vision gives has English and is no wider than the accurate one.
+@Test func fastVisionListOnThisMacIsUsable() {
+    #expect(RecognitionLanguage.supportedFast.contains("en-US"))
+    #expect(Set(RecognitionLanguage.supportedFast).isSubset(of: RecognitionLanguage.supported))
+    #expect(RecognitionLanguage.supported(fastMode: true) == RecognitionLanguage.supportedFast)
+    #expect(RecognitionLanguage.supported(fastMode: false) == RecognitionLanguage.supported)
+}
