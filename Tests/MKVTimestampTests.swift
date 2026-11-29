@@ -27,14 +27,13 @@ func readFixedLengthNumberReadsEightBytesUnsigned() throws {
     try Data([0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x12, 0x34]).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
 
-    let fileHandle = try FileHandle(forReadingFrom: url)
-    defer { try? fileHandle.close() }
-    #expect(readFixedLengthNumber(fileHandle: fileHandle, length: 8) == 0x8000_0000_0000_0001)
+    let fileHandle = try MappedFile(path: url.path)
+    #expect(readFixedLengthNumber(from: fileHandle, length: 8) == 0x8000_0000_0000_0001)
     // Too wide a number is rejected without reading it.
-    #expect(readFixedLengthNumber(fileHandle: fileHandle, length: 9) == nil)
+    #expect(readFixedLengthNumber(from: fileHandle, length: 9) == nil)
     #expect(fileHandle.offsetInFile == 8)
     // So is one cut short by the end of the file.
-    #expect(readFixedLengthNumber(fileHandle: fileHandle, length: 4) == nil)
+    #expect(readFixedLengthNumber(from: fileHandle, length: 4) == nil)
 }
 
 // MARK: - Absolute PTS

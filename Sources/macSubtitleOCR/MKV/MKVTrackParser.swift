@@ -59,32 +59,32 @@ class MKVTrackParser: MKVFileHandler {
             throw macSubtitleOCRError.invalidInputFile("MKV tracks element not found in file")
         }
 
-        let endOfTracksOffset = fileHandle.offsetInFile + tracksSize
+        let endOfTracksOffset = file.offsetInFile + tracksSize
 
         var subtitleTracks = [Int: String]()
-        while fileHandle.offsetInFile < endOfTracksOffset, let (elementID, elementSize) = tryParseElement() {
+        while file.offsetInFile < endOfTracksOffset, let (elementID, elementSize) = tryParseElement() {
             if elementID == EBML.trackEntryID {
                 logger.debug("Found TrackEntry element")
-                let endOfEntryOffset = fileHandle.offsetInFile + elementSize
+                let endOfEntryOffset = file.offsetInFile + elementSize
                 if let track = parseTrackEntry(for: codecs, until: endOfEntryOffset) {
                     subtitleTracks[track.0] = track.1
                 }
-                fileHandle.seek(toFileOffset: endOfEntryOffset)
+                file.seek(toFileOffset: endOfEntryOffset)
             } else if elementID == EBML.chapters {
                 break
             } else {
-                fileHandle.seek(toFileOffset: fileHandle.offsetInFile + elementSize)
+                file.seek(toFileOffset: file.offsetInFile + elementSize)
             }
         }
         return subtitleTracks
     }
 
     func extractTrackData(for tracks: [Int: String]) -> [Int: Data]? {
-        fileHandle.seek(toFileOffset: 0)
+        file.seek(toFileOffset: 0)
 
         // Step 1: Locate the Segment element
         guard let segmentSize = locateSegment() else { return nil }
-        let segmentDataOffset = fileHandle.offsetInFile
+        let segmentDataOffset = file.offsetInFile
         let segmentEndOffset = segmentDataOffset + segmentSize
         logger.debug("Found Segment, Size: \(segmentSize), End Offset: \(segmentEndOffset)")
 
@@ -92,23 +92,23 @@ class MKVTrackParser: MKVFileHandler {
             ?? defaultTimestampScale
         // swiftformat:disable:next redundantSelf
         logger.debug("Timestamp scale: \(self.timestampScale) ns")
-        fileHandle.seek(toFileOffset: segmentDataOffset)
+        file.seek(toFileOffset: segmentDataOffset)
 
         var trackData = [Int: Data]()
         blockTimes = [:]
 
         // Step 2: Parse Clusters within the Segment
-        while fileHandle.offsetInFile < segmentEndOffset {
-            let startOffset = fileHandle.offsetInFile
+        while file.offsetInFile < segmentEndOffset {
+            let startOffset = file.offsetInFile
             defer {
                 // Stop rather than spin if an iteration read nothing.
-                if fileHandle.offsetInFile <= startOffset {
-                    fileHandle.seek(toFileOffset: segmentEndOffset)
+                if file.offsetInFile <= startOffset {
+                    file.seek(toFileOffset: segmentEndOffset)
                 }
             }
 
             guard let clusterSize = locateNextCluster(before: min(segmentEndOffset, endOfFile)) else { break }
-            let clusterEndOffset = fileHandle.offsetInFile + clusterSize
+            let clusterEndOffset = file.offsetInFile + clusterSize
             // Whatever stops the reading of the Cluster, go on from its end, or from the next Cluster.
             defer { resumeAfterCluster(endingAt: clusterEndOffset, before: min(segmentEndOffset, endOfFile)) }
 
@@ -135,10 +135,10 @@ class MKVTrackParser: MKVFileHandler {
     /// Cluster header after its start is searched for byte by byte, and the elements are skipped from there.
     /// As in `tryParseElement`, a Cluster size that is unknown or runs past the end of the file is cut there.
     private func locateNextCluster(before endOffset: UInt64) -> UInt64? {
-        while fileHandle.offsetInFile < endOffset {
-            let offset = fileHandle.offsetInFile
+        while file.offsetInFile < endOffset {
+            let offset = file.offsetInFile
             if let (elementID, elementSize) = ebmlParser.readEBMLElement() {
-                let dataOffset = fileHandle.offsetInFile
+                let dataOffset = file.offsetInFile
                 if elementID == EBML.cluster {
                     guard dataOffset < endOfFile else { return nil }
                     let remaining = endOfFile - dataOffset
@@ -147,14 +147,14 @@ class MKVTrackParser: MKVFileHandler {
                 if EBML.segmentChildren.contains(elementID), let elementSize,
                    case let (elementEndOffset, false) = dataOffset.addingReportingOverflow(elementSize),
                    elementEndOffset <= endOffset {
-                    fileHandle.seek(toFileOffset: elementEndOffset)
+                    file.seek(toFileOffset: elementEndOffset)
                     continue
                 }
             }
             logger.debug("Damaged top-level element at \(offset), searching for the next Cluster")
             // The search starts past the damage, so each pass moves forward.
             guard let clusterOffset = findNextCluster(from: offset + 1, before: endOffset) else { return nil }
-            fileHandle.seek(toFileOffset: clusterOffset)
+            file.seek(toFileOffset: clusterOffset)
         }
         return nil
     }
@@ -168,43 +168,32 @@ class MKVTrackParser: MKVFileHandler {
     private func resumeAfterCluster(endingAt clusterEndOffset: UInt64, before endOffset: UInt64) {
         // tryParseElement cuts an unknown size, or one past the end of the file, at the end of the file.
         guard clusterEndOffset >= endOfFile else {
-            fileHandle.seek(toFileOffset: clusterEndOffset)
+            file.seek(toFileOffset: clusterEndOffset)
             return
         }
 
-        let offset = fileHandle.offsetInFile
+        let offset = file.offsetInFile
         guard offset < endOffset else { return }
         if tryParseElement()?.elementID == EBML.cluster {
-            fileHandle.seek(toFileOffset: offset)
+            file.seek(toFileOffset: offset)
             return
         }
         logger.debug("Cluster of unknown size stopped at \(offset), searching for the next Cluster")
-        fileHandle.seek(toFileOffset: findNextCluster(from: offset + 1, before: endOffset) ?? endOffset)
+        file.seek(toFileOffset: findNextCluster(from: offset + 1, before: endOffset) ?? endOffset)
     }
 
     /// Returns the offset of the first well-formed Cluster header whose ID lies between `startOffset` and
     /// `endOffset`, found by its ID at any byte offset, or `nil` if there is none.
     private func findNextCluster(from startOffset: UInt64, before endOffset: UInt64) -> UInt64? {
-        let clusterID = withUnsafeBytes(of: EBML.cluster.bigEndian) { Data($0) }
-        let chunkSize: UInt64 = 1 << 16
-        var chunkOffset = startOffset
-        while chunkOffset < endOffset {
-            fileHandle.seek(toFileOffset: chunkOffset)
-            let chunk = fileHandle.readData(ofLength: Int(min(chunkSize, endOffset - chunkOffset)))
-            guard chunk.count >= clusterID.count else { return nil }
-
-            var searchStart = chunk.startIndex
-            while let match = chunk.range(of: clusterID, in: searchStart ..< chunk.endIndex) {
-                let candidate = chunkOffset + UInt64(match.lowerBound - chunk.startIndex)
-                fileHandle.seek(toFileOffset: candidate)
-                if tryParseElement() != nil {
-                    logger.debug("Found Cluster at \(candidate)")
-                    return candidate
-                }
-                searchStart = match.lowerBound + 1
+        let clusterID = withUnsafeBytes(of: EBML.cluster.bigEndian) { Array($0) }
+        var searchStart = startOffset
+        while let candidate = file.firstOffset(of: clusterID, from: searchStart, before: endOffset) {
+            file.seek(toFileOffset: candidate)
+            if tryParseElement() != nil {
+                logger.debug("Found Cluster at \(candidate)")
+                return candidate
             }
-            // Keep the last bytes of the chunk, as an ID may start in them.
-            chunkOffset += UInt64(chunk.count - (clusterID.count - 1))
+            searchStart = candidate + 1
         }
         return nil
     }
@@ -219,8 +208,8 @@ class MKVTrackParser: MKVFileHandler {
         var languageBCP47: String?
         var privateData: String?
 
-        while fileHandle.offsetInFile < endOfEntryOffset, let (elementID, elementSize) = tryParseElement() {
-            let endOfElementOffset = fileHandle.offsetInFile + elementSize
+        while file.offsetInFile < endOfEntryOffset, let (elementID, elementSize) = tryParseElement() {
+            let endOfElementOffset = file.offsetInFile + elementSize
             switch elementID {
             case EBML.trackNumberID:
                 trackNumber = readUnsignedInteger(ofSize: elementSize).flatMap { $0 > 0 ? Int(exactly: $0) : nil }
@@ -242,7 +231,7 @@ class MKVTrackParser: MKVFileHandler {
             default:
                 break
             }
-            fileHandle.seek(toFileOffset: endOfElementOffset)
+            file.seek(toFileOffset: endOfElementOffset)
         }
 
         guard let trackNumber, let codecID else { return nil }
@@ -279,14 +268,14 @@ class MKVTrackParser: MKVFileHandler {
     /// does not lead to Info, the top-level elements are skipped one by one by their sizes until Info is
     /// found. A Cluster of unknown size cannot be skipped, so the search stops there.
     private func readTimestampScale(segmentDataOffset: UInt64, segmentEndOffset: UInt64) -> UInt64? {
-        defer { fileHandle.seek(toFileOffset: segmentDataOffset) }
+        defer { file.seek(toFileOffset: segmentDataOffset) }
         let endOffset = min(segmentEndOffset, endOfFile)
         var infoSeekPosition: UInt64?
         var passedCluster = false
 
-        fileHandle.seek(toFileOffset: segmentDataOffset)
-        while fileHandle.offsetInFile < endOffset, let (elementID, elementSize) = ebmlParser.readEBMLElement() {
-            let dataOffset = fileHandle.offsetInFile
+        file.seek(toFileOffset: segmentDataOffset)
+        while file.offsetInFile < endOffset, let (elementID, elementSize) = ebmlParser.readEBMLElement() {
+            let dataOffset = file.offsetInFile
             switch elementID {
             case EBML.segmentInfo:
                 let endOfInfoOffset = min(dataOffset + (elementSize ?? endOffset), endOffset)
@@ -309,7 +298,7 @@ class MKVTrackParser: MKVFileHandler {
                 logger.debug("Element \(elementID.hex()) of unknown size before Segment Info, using default scale")
                 return nil
             }
-            fileHandle.seek(toFileOffset: dataOffset + elementSize)
+            file.seek(toFileOffset: dataOffset + elementSize)
         }
         return nil
     }
@@ -323,24 +312,24 @@ class MKVTrackParser: MKVFileHandler {
             logger.debug("SeekHead Info position \(seekPosition) is past the end of the Segment")
             return nil
         }
-        fileHandle.seek(toFileOffset: infoOffset)
+        file.seek(toFileOffset: infoOffset)
         guard let (elementID, elementSize) = ebmlParser.readEBMLElement(), elementID == EBML.segmentInfo else {
             logger.debug("SeekHead Info position \(seekPosition) does not hold Segment Info")
             return nil
         }
-        let dataOffset = fileHandle.offsetInFile
+        let dataOffset = file.offsetInFile
         return readTimestampScale(until: min(dataOffset + (elementSize ?? endOffset), endOffset))
     }
 
     /// Reads the children of a Segment Info element up to `endOfInfoOffset` and returns its TimestampScale,
     /// or `nil` if there is none or it is zero.
     private func readTimestampScale(until endOfInfoOffset: UInt64) -> UInt64? {
-        while fileHandle.offsetInFile < endOfInfoOffset, let (elementID, elementSize) = tryParseElement() {
-            let endOfElementOffset = fileHandle.offsetInFile + elementSize
+        while file.offsetInFile < endOfInfoOffset, let (elementID, elementSize) = tryParseElement() {
+            let endOfElementOffset = file.offsetInFile + elementSize
             if elementID == EBML.timestampScale {
                 return readUnsignedInteger(ofSize: elementSize).flatMap { $0 > 0 ? $0 : nil }
             }
-            fileHandle.seek(toFileOffset: endOfElementOffset)
+            file.seek(toFileOffset: endOfElementOffset)
         }
         return nil
     }
@@ -348,25 +337,25 @@ class MKVTrackParser: MKVFileHandler {
     /// Reads the Seek entries of a SeekHead up to `endOfSeekHeadOffset` and returns the SeekPosition of the
     /// one for the Segment Info, or `nil` if there is none.
     private func readInfoSeekPosition(until endOfSeekHeadOffset: UInt64) -> UInt64? {
-        while fileHandle.offsetInFile < endOfSeekHeadOffset, let (elementID, elementSize) = tryParseElement() {
-            let endOfSeekOffset = min(fileHandle.offsetInFile + elementSize, endOfSeekHeadOffset)
+        while file.offsetInFile < endOfSeekHeadOffset, let (elementID, elementSize) = tryParseElement() {
+            let endOfSeekOffset = min(file.offsetInFile + elementSize, endOfSeekHeadOffset)
             if elementID == EBML.seek {
                 var seekID: UInt64?
                 var seekPosition: UInt64?
-                while fileHandle.offsetInFile < endOfSeekOffset, let (childID, childSize) = tryParseElement() {
-                    let endOfChildOffset = fileHandle.offsetInFile + childSize
+                while file.offsetInFile < endOfSeekOffset, let (childID, childSize) = tryParseElement() {
+                    let endOfChildOffset = file.offsetInFile + childSize
                     if childID == EBML.seekID {
                         seekID = readUnsignedInteger(ofSize: childSize)
                     } else if childID == EBML.seekPosition {
                         seekPosition = readUnsignedInteger(ofSize: childSize)
                     }
-                    fileHandle.seek(toFileOffset: endOfChildOffset)
+                    file.seek(toFileOffset: endOfChildOffset)
                 }
                 if seekID == UInt64(EBML.segmentInfo), let seekPosition {
                     return seekPosition
                 }
             }
-            fileHandle.seek(toFileOffset: endOfSeekOffset)
+            file.seek(toFileOffset: endOfSeekOffset)
         }
         return nil
     }
@@ -374,14 +363,12 @@ class MKVTrackParser: MKVFileHandler {
     /// Reads an EBML unsigned integer element of `size` bytes, or returns `nil` if it is empty or too wide.
     private func readUnsignedInteger(ofSize size: UInt64) -> UInt64? {
         guard (1 ... 8).contains(size) else { return nil }
-        let data = fileHandle.readData(ofLength: Int(size))
-        guard data.count == Int(size) else { return nil }
-        return data.reduce(0) { $0 << 8 | UInt64($1) }
+        return readFixedLengthNumber(from: file, length: Int(size))
     }
 
     /// Reads an ASCII string element of `size` bytes, dropping any null padding.
     private func readString(ofSize size: UInt64) -> String? {
-        var data = fileHandle.readData(ofLength: Int(size))
+        var data = file.readData(ofLength: Int(size))
         data.removeNullBytes()
         return String(data: data, encoding: .ascii)
     }
@@ -391,11 +378,11 @@ class MKVTrackParser: MKVFileHandler {
         guard let (timestampElementSize, _) = findElement(withID: EBML.timestamp) as? (UInt64, UInt32) else {
             return nil
         }
-        let endOfElementOffset = fileHandle.offsetInFile + timestampElementSize
+        let endOfElementOffset = file.offsetInFile + timestampElementSize
         guard timestampElementSize <= 8,
-              let timestamp = readFixedLengthNumber(fileHandle: fileHandle, length: Int(timestampElementSize))
+              let timestamp = readFixedLengthNumber(from: file, length: Int(timestampElementSize))
         else {
-            fileHandle.seek(toFileOffset: endOfElementOffset)
+            file.seek(toFileOffset: endOfElementOffset)
             return nil
         }
         return timestamp
@@ -405,9 +392,9 @@ class MKVTrackParser: MKVFileHandler {
                              into trackData: inout [Int: Data]) {
         // A Block must end within its Cluster, which may itself be cut short by the end of the file.
         let endOffset = min(clusterEndOffset, endOfFile)
-        while fileHandle.offsetInFile < clusterEndOffset {
+        while file.offsetInFile < clusterEndOffset {
             // swiftformat:disable:next redundantSelf
-            logger.debug("Looking for Block at Offset: \(self.fileHandle.offsetInFile)/\(clusterEndOffset)")
+            logger.debug("Looking for Block at Offset: \(self.file.offsetInFile)/\(clusterEndOffset)")
 
             guard let found = findBlockTypeAndSize(until: endOffset) else { break }
             let (blockSize, blockStartOffset, groupEndOffset) = (found.blockSize, found.blockStartOffset,
@@ -418,17 +405,17 @@ class MKVTrackParser: MKVFileHandler {
             let (blockEndOffset, overflow) = blockStartOffset.addingReportingOverflow(blockSize)
             guard !overflow, blockEndOffset <= blockLimit else {
                 logger.debug("Block at \(blockStartOffset) of size \(blockSize) runs past its parent, skipping")
-                fileHandle.seek(toFileOffset: groupEndOffset ?? max(endOffset, blockStartOffset))
+                file.seek(toFileOffset: groupEndOffset ?? max(endOffset, blockStartOffset))
                 continue
             }
 
             // The header of track number, timestamp and flags must fit in the block, or the block is skipped.
-            guard let (blockTrackNumber, blockTimestamp) = readTrackNumber(from: fileHandle),
-                  fileHandle.offsetInFile <= blockEndOffset,
-                  let payloadSize = Int(exactly: blockEndOffset - fileHandle.offsetInFile)
+            guard let (blockTrackNumber, blockTimestamp) = readTrackNumber(from: file),
+                  file.offsetInFile <= blockEndOffset,
+                  let payloadSize = Int(exactly: blockEndOffset - file.offsetInFile)
             else {
                 logger.debug("Block at \(blockStartOffset) of size \(blockSize) is too short for its header, skipping")
-                fileHandle.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
+                file.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
                 continue
             }
 
@@ -444,19 +431,19 @@ class MKVTrackParser: MKVFileHandler {
                 // The decoder reads the PTS back from the 33 bits a PES header holds.
                 start = TimeInterval(pts & 0x1_FFFF_FFFF) / 90000
             } else {
-                fileHandle.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
+                file.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
                 continue
             }
             // BlockDuration may come before or after the Block in its group.
             var durationTicks = found.duration
             if found.inGroup, durationTicks == nil {
-                fileHandle.seek(toFileOffset: blockEndOffset)
+                file.seek(toFileOffset: blockEndOffset)
                 durationTicks = readBlockDuration(until: blockLimit, stopAtNonChild: groupEndOffset == nil)
             }
             blockTimes[blockTrackNumber, default: []].append(MKVBlockTime(start: start,
                                                                           duration: seconds(of: durationTicks)))
             // Skip the rest of the block, all of it if it is for a different track, and the rest of its group.
-            fileHandle.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
+            file.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
         }
     }
 
@@ -467,7 +454,7 @@ class MKVTrackParser: MKVFileHandler {
         let pgsPTS = encodePTSForPGS(absPTS)
         let pgsHeader = Data([0x50, 0x47] + pgsPTS + [0x00, 0x00, 0x00, 0x00])
 
-        let raw = fileHandle.readData(ofLength: payloadSize)
+        let raw = file.readData(ofLength: payloadSize)
         var blockData = Data()
         blockData.reserveCapacity(raw.count)
 
@@ -495,7 +482,7 @@ class MKVTrackParser: MKVFileHandler {
         let packHeader = vobSubPackHeader(systemClockReference: absolutePTS)
         var buffer = buildVobSubHeader(packHeader: packHeader, pts: vobSubPTS, segmentSize: segmentSize)
 
-        buffer.append(fileHandle.readData(ofLength: min(segmentSize, 2019)))
+        buffer.append(file.readData(ofLength: min(segmentSize, 2019)))
         segmentSize -= min(segmentSize, 2019)
 
         appendVobSubSegments(packHeader: packHeader, segmentSize: segmentSize, buffer: &buffer)
@@ -537,7 +524,7 @@ class MKVTrackParser: MKVFileHandler {
                                        0x00,                                // PTS DTS flag
                                        0x00])                               // PTS data length
             buffer.append(contentsOf: [vobSubSubstreamID])                  // Subpicture stream ID
-            buffer.append(fileHandle.readData(ofLength: min(remainingSize, 2024)))
+            buffer.append(file.readData(ofLength: min(remainingSize, 2024)))
             remainingSize -= min(remainingSize, 2024)
         }
     }
@@ -554,10 +541,10 @@ class MKVTrackParser: MKVFileHandler {
     ///
     /// The group's other children are passed over.
     private func findBlockTypeAndSize(until endOffset: UInt64) -> FoundBlock? {
-        while fileHandle.offsetInFile < endOffset {
+        while file.offsetInFile < endOffset {
             guard case let (elementSize?, elementID?) = findElement(withID: EBML.simpleBlock, EBML.blockGroup)
             else { return nil }
-            let dataOffset = fileHandle.offsetInFile
+            let dataOffset = file.offsetInFile
             guard elementID == EBML.blockGroup else {
                 return FoundBlock(blockSize: elementSize, blockStartOffset: dataOffset)
             }
@@ -566,13 +553,13 @@ class MKVTrackParser: MKVFileHandler {
             let hasKnownEnd = dataOffset + elementSize < endOfFile
             let groupEndOffset = max(min(dataOffset + elementSize, endOffset), dataOffset)
             if let (blockSize, duration) = findBlock(until: groupEndOffset, stopAtNonChild: !hasKnownEnd) {
-                return FoundBlock(blockSize: blockSize, blockStartOffset: fileHandle.offsetInFile,
+                return FoundBlock(blockSize: blockSize, blockStartOffset: file.offsetInFile,
                                   groupEndOffset: hasKnownEnd ? groupEndOffset : nil, inGroup: true,
                                   duration: duration)
             }
             logger.debug("BlockGroup at \(dataOffset) has no Block, skipping")
             if hasKnownEnd {
-                fileHandle.seek(toFileOffset: groupEndOffset)
+                file.seek(toFileOffset: groupEndOffset)
             }
         }
         return nil
@@ -584,21 +571,21 @@ class MKVTrackParser: MKVFileHandler {
     /// BlockGroup, and the file is left there.
     private func findBlock(until groupEndOffset: UInt64, stopAtNonChild: Bool) -> (UInt64, UInt64?)? {
         var duration: UInt64?
-        while fileHandle.offsetInFile < groupEndOffset {
-            let childOffset = fileHandle.offsetInFile
+        while file.offsetInFile < groupEndOffset {
+            let childOffset = file.offsetInFile
             guard let (childID, childSize) = tryParseElement() else { return nil }
-            let childDataOffset = fileHandle.offsetInFile
+            let childDataOffset = file.offsetInFile
             if childID == EBML.block {
                 return (childSize, duration)
             }
             if stopAtNonChild, !EBML.blockGroupChildren.contains(childID) {
-                fileHandle.seek(toFileOffset: childOffset)
+                file.seek(toFileOffset: childOffset)
                 return nil
             }
             if childID == EBML.blockDuration {
                 duration = readUnsignedInteger(ofSize: childSize)
             }
-            fileHandle.seek(toFileOffset: childDataOffset + childSize)
+            file.seek(toFileOffset: childDataOffset + childSize)
         }
         return nil
     }
@@ -607,14 +594,14 @@ class MKVTrackParser: MKVFileHandler {
     /// BlockDuration, or `nil` if there is none. If `stopAtNonChild`, the group ends at the first element that
     /// cannot be in a BlockGroup. The file is left wherever the reading stopped.
     private func readBlockDuration(until groupEndOffset: UInt64, stopAtNonChild: Bool) -> UInt64? {
-        while fileHandle.offsetInFile < groupEndOffset {
+        while file.offsetInFile < groupEndOffset {
             guard let (childID, childSize) = tryParseElement(),
                   !stopAtNonChild || EBML.blockGroupChildren.contains(childID) else { return nil }
-            let childDataOffset = fileHandle.offsetInFile
+            let childDataOffset = file.offsetInFile
             if childID == EBML.blockDuration {
                 return readUnsignedInteger(ofSize: childSize)
             }
-            fileHandle.seek(toFileOffset: childDataOffset + childSize)
+            file.seek(toFileOffset: childDataOffset + childSize)
         }
         return nil
     }
@@ -630,12 +617,12 @@ class MKVTrackParser: MKVFileHandler {
     ///
     /// The lacing bits of the flags are logged but not acted on: a laced block, which holds several frames, is
     /// read as one frame. Subtitle tracks are not laced in practice.
-    private func readTrackNumber(from fileHandle: FileHandle) -> (trackNumber: Int, timestamp: Int16)? {
+    private func readTrackNumber(from file: MappedFile) -> (trackNumber: Int, timestamp: Int16)? {
         // A VINT is at most eight bytes, so its value, less the length marker, always fits in Int.
         guard let trackNumber = ebmlParser.readVINT(elementSize: true).map(Int.init),
               // The timestamp is a signed 16-bit offset from the cluster timestamp.
-              let timestamp = readFixedLengthNumber(fileHandle: fileHandle, length: 2).map(Int16.init(truncatingIfNeeded:)),
-              let flags = fileHandle.readData(ofLength: 1).first
+              let timestamp = readFixedLengthNumber(from: file, length: 2).map(Int16.init(truncatingIfNeeded:)),
+              let flags = file.readByte()
         else { return nil }
 
         let lacingFlag = (flags >> 1) & 0x03 // Bits 1 and 2 are the lacing type

@@ -12,7 +12,8 @@ import os
 class MKVFileHandler {
     // MARK: - Properties
 
-    let fileHandle: FileHandle
+    /// The file, mapped into memory and read through its cursor.
+    let file: MappedFile
     let endOfFile: UInt64
     let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "MKV")
     let ebmlParser: EBMLParser
@@ -23,18 +24,9 @@ class MKVFileHandler {
         guard FileManager.default.fileExists(atPath: filePath) else {
             throw macSubtitleOCRError.fileReadError("File does not exist at path: \(filePath)")
         }
-        do {
-            try fileHandle = FileHandle(forReadingFrom: URL(fileURLWithPath: filePath))
-        } catch {
-            throw macSubtitleOCRError.fileReadError("Failed to open file: \(filePath)")
-        }
-        endOfFile = fileHandle.seekToEndOfFile()
-        fileHandle.seek(toFileOffset: 0)
-        ebmlParser = EBMLParser(fileHandle: fileHandle)
-    }
-
-    deinit {
-        fileHandle.closeFile()
+        file = try MappedFile(path: filePath)
+        endOfFile = file.count
+        ebmlParser = EBMLParser(file: file)
     }
 
     // MARK: - Functions
@@ -48,13 +40,13 @@ class MKVFileHandler {
 
     /// Find EBML element by ID, avoiding Cluster header
     func findElement(withID targetID: UInt32, _ tgtID2: UInt32? = nil, avoidCluster: Bool = true) -> (UInt64?, UInt32?) {
-        var previousOffset = fileHandle.offsetInFile
+        var previousOffset = file.offsetInFile
         while let (elementID, elementSize) = tryParseElement() {
-            guard fileHandle.offsetInFile < endOfFile else { return (nil, nil) }
+            guard file.offsetInFile < endOfFile else { return (nil, nil) }
 
             if elementID == EBML.cluster, avoidCluster {
                 logger.debug("Encountered Cluster: seeking back to before the cluster header")
-                fileHandle.seek(toFileOffset: previousOffset)
+                file.seek(toFileOffset: previousOffset)
                 return (nil, nil)
             }
 
@@ -62,9 +54,9 @@ class MKVFileHandler {
                 return (elementSize, elementID)
             } else {
                 logger.debug("\(elementID.hex()) != \(targetID.hex()), skipping element")
-                fileHandle.seek(toFileOffset: fileHandle.offsetInFile + elementSize)
+                file.seek(toFileOffset: file.offsetInFile + elementSize)
             }
-            previousOffset = fileHandle.offsetInFile
+            previousOffset = file.offsetInFile
         }
         return (nil, nil)
     }
@@ -74,10 +66,10 @@ class MKVFileHandler {
     /// An unknown size, or one that runs past the end of a truncated file, is taken to end at the end of
     /// the file.
     func tryParseElement() -> (elementID: UInt32, elementSize: UInt64)? {
-        guard fileHandle.offsetInFile < endOfFile,
+        guard file.offsetInFile < endOfFile,
               let (elementID, elementSize) = ebmlParser.readEBMLElement()
         else { return nil }
-        let remaining = endOfFile - min(fileHandle.offsetInFile, endOfFile)
+        let remaining = endOfFile - min(file.offsetInFile, endOfFile)
         return (elementID, min(elementSize ?? remaining, remaining))
     }
 }

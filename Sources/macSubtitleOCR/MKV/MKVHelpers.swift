@@ -10,11 +10,11 @@ import Foundation
 
 /// Reads a big-endian unsigned integer `length` bytes wide, or returns `nil` if it is wider than 8 bytes or the
 /// file ends first. An empty number is zero.
-func readFixedLengthNumber(fileHandle: FileHandle, length: Int) -> UInt64? {
+func readFixedLengthNumber(from file: MappedFile, length: Int) -> UInt64? {
     guard (0 ... 8).contains(length) else { return nil }
-    let data = fileHandle.readData(ofLength: length)
-    guard data.count == length else { return nil }
-    return unsignedNumber(fromBigEndian: data)
+    let bytes = file.readBytes(ofLength: length)
+    guard bytes.count == length else { return nil }
+    return unsignedNumber(fromBigEndian: bytes)
 }
 
 /// The big-endian unsigned integer `bytes` spell, or `nil` if there are more than 8 of them.
