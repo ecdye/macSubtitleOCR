@@ -30,6 +30,13 @@ struct PGS {
     private var epochObjects: [UInt16: ODS] = [:]
     private var epochPalettes: [UInt8: PDS] = [:]
 
+    /// Whether only forced objects are shown, for `--forced-only`.
+    ///
+    /// As with FFmpeg's `forced_subs_only`, which leaves the other objects of a display set fully
+    /// transparent, a display set shows only its forced objects, and one with none takes down the caption
+    /// on screen.
+    private let forcedOnly: Bool
+
     /// Where a presentation composition segment places one object on screen.
     private struct CompositionObject {
         let objectID: UInt16
@@ -37,6 +44,8 @@ struct PGS {
         let y: Int
         /// The part of the object shown, relative to its top left corner, when the composition crops it.
         let crop: Area?
+        /// Whether the object is forced, shown even with subtitles turned off.
+        let isForced: Bool
     }
 
     /// A rectangle within an object.
@@ -49,14 +58,16 @@ struct PGS {
 
     // MARK: - Lifecycle
 
-    init(_ url: URL) throws {
+    init(_ url: URL, forcedOnly: Bool = false) throws {
+        self.forcedOnly = forcedOnly
         let data = try Data(contentsOf: url)
         data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             parseData(buffer)
         }
     }
 
-    init(_ buffer: UnsafeRawBufferPointer) throws {
+    init(_ buffer: UnsafeRawBufferPointer, forcedOnly: Bool = false) throws {
+        self.forcedOnly = forcedOnly
         parseData(buffer)
     }
 
@@ -226,7 +237,8 @@ struct PGS {
     private func makeSubtitle(_ compositionObjects: [CompositionObject], _ paletteID: UInt8,
                               _ startTimestamp: TimeInterval) -> Subtitle? {
         guard let pds = epochPalettes[paletteID] else { return nil }
-        let shown = compositionObjects.compactMap { composition in
+        let composed = forcedOnly ? compositionObjects.filter(\.isForced) : compositionObjects
+        let shown = composed.compactMap { composition in
             epochObjects[composition.objectID].map { (composition: composition, ods: $0) }
         }
         guard !shown.isEmpty else { return nil }
@@ -277,7 +289,8 @@ struct PGS {
     ///
     /// Several objects are drawn onto one image at their composition positions. A single object, or
     /// objects the composition does not place within the video, keep the image of the first object alone.
-    /// A composition that crops an object shows only that part of it, at the composition position.
+    /// A composition that crops an object shows only that part of it, at the composition position. The
+    /// subtitle is forced if any object drawn onto it is.
     private func makeSubtitle(_ shown: [(composition: CompositionObject, ods: ODS)], _ pds: PDS,
                               _ startTimestamp: TimeInterval?) throws -> Subtitle? {
         if shown.count > 1 {
@@ -296,7 +309,7 @@ struct PGS {
                 rects.append(DecodedSubtitleFrame.Rect(
                     x: composition.x, y: composition.y, width: area.width, height: area.height,
                     indices: composition.crop == nil ? indices : PGS.crop(indices, width: object.objectWidth, to: area),
-                    palette: pds.palette))
+                    palette: pds.palette, isForced: composition.isForced))
             }
             if !rects.isEmpty {
                 let subtitle = SubtitleTimeline.composite(rects)
@@ -307,6 +320,7 @@ struct PGS {
         }
 
         let (position, ods) = shown[0]
+        let subtitle: Subtitle
         if let crop = position.crop {
             guard let area = visibleArea(of: ods, croppedTo: crop) else { return nil }
             var indices = try ods.decodeRLEData()
@@ -314,7 +328,7 @@ struct PGS {
             if indices.count < size {
                 indices.append(Data(count: size - indices.count)) // Index 0 is transparent.
             }
-            return Subtitle(
+            subtitle = Subtitle(
                 index: subtitles.count + 1,
                 startTimestamp: startTimestamp,
                 imageXOffset: position.x,
@@ -324,17 +338,20 @@ struct PGS {
                 imageData: PGS.crop(indices, width: ods.objectWidth, to: area),
                 imagePalette: pds.palette,
                 numberOfColors: 256)
+        } else {
+            subtitle = try Subtitle(
+                index: subtitles.count + 1,
+                startTimestamp: startTimestamp,
+                imageXOffset: position.x,
+                imageYOffset: position.y,
+                imageWidth: ods.objectWidth,
+                imageHeight: ods.objectHeight,
+                imageData: ods.decodeRLEData(),
+                imagePalette: pds.palette,
+                numberOfColors: 256)
         }
-        return try Subtitle(
-            index: subtitles.count + 1,
-            startTimestamp: startTimestamp,
-            imageXOffset: position.x,
-            imageYOffset: position.y,
-            imageWidth: ods.objectWidth,
-            imageHeight: ods.objectHeight,
-            imageData: ods.decodeRLEData(),
-            imagePalette: pds.palette,
-            numberOfColors: 256)
+        subtitle.isForced = position.isForced
+        return subtitle
     }
 
     /// The part of an object a composition's crop rectangle shows, clamped to the object, or nil with a
@@ -369,7 +386,8 @@ struct PGS {
     /// composition state (1), palette update flag (1), palette ID (1) and number of composition objects
     /// (1), followed by each composition object: object ID (2), window ID (1), flags (1), x (2) and y (2).
     /// When the flags have the object cropped bit (0x80) set, the cropping rectangle follows: x (2), y (2),
-    /// width (2) and height (2), relative to the object. The forced on bit (0x40) adds nothing to read.
+    /// width (2) and height (2), relative to the object. The forced on bit (0x40) marks the object as
+    /// forced, shown even with subtitles turned off, and adds nothing to read.
     private func parseCompositionObjects(_ buffer: UnsafeRawBufferPointer, _ offset: Int,
                                          _ segmentLength: Int) -> [CompositionObject] {
         guard segmentLength >= 11 else { return [] }
@@ -382,11 +400,13 @@ struct PGS {
             func field(_ index: Int) -> Int {
                 Int(buffer.loadUnaligned(fromByteOffset: position + 2 * index, as: UInt16.self).bigEndian)
             }
-            let isCropped = buffer[position + 3] & 0x80 != 0
+            let flags = buffer[position + 3]
+            let isCropped = flags & 0x80 != 0
             guard !isCropped || position + 16 <= end else { break }
             compositionObjects.append(CompositionObject(
                 objectID: UInt16(field(0)), x: field(2), y: field(3),
-                crop: isCropped ? Area(x: field(4), y: field(5), width: field(6), height: field(7)) : nil))
+                crop: isCropped ? Area(x: field(4), y: field(5), width: field(6), height: field(7)) : nil,
+                isForced: flags & 0x40 != 0))
             position += isCropped ? 16 : 8
         }
         return compositionObjects

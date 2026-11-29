@@ -26,6 +26,11 @@ final class Subtitle: @unchecked Sendable {
     var endTimestamp: TimeInterval?
     var evenOffset: Int?
     var oddOffset: Int?
+    /// Whether the stream marks the subtitle as forced: one to show even with subtitles turned off, such as
+    /// a translation of a sign or of dialogue in another language. A PGS display set is forced if any object
+    /// it shows is, a VobSub subpicture if it has the forced display command, and every subtitle of a
+    /// Matroska track with FlagForced set.
+    var isForced = false
 
     init(index: Int, text: String? = nil, startTimestamp: TimeInterval? = nil, endTimestamp: TimeInterval? = nil,
          imageXOffset: Int? = nil, imageYOffset: Int? = nil, imageWidth: Int? = nil, imageHeight: Int? = nil,
@@ -192,5 +197,20 @@ struct SubtitleImageSource {
             decode: nil,
             shouldInterpolate: false,
             intent: .defaultIntent)
+    }
+}
+
+extension [Subtitle] {
+    /// The forced subtitles, renumbered from 1 in order, for `--forced-only`.
+    ///
+    /// The others are left out entirely, so a forced subtitle with no end time from its stream is not cut
+    /// short by one of them when the SRT is written, as with FFmpeg's `forced_subs_only` for VobSub. A PGS
+    /// display set mixing forced and other objects is already decoded with only its forced objects.
+    func forcedSubtitles() -> [Subtitle] {
+        let forced = filter(\.isForced)
+        for (position, subtitle) in forced.enumerated() {
+            subtitle.index = position + 1
+        }
+        return forced
     }
 }

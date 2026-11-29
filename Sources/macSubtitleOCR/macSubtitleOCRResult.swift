@@ -10,6 +10,8 @@ struct macSubtitleOCRResult {
     var trackNumber: Int
     var srt: [Subtitle]
     var json: [SubtitleJSONResult]
+    /// The index of every forced subtitle, marked `"forced": true` in the JSON.
+    var forcedIndices: Set<Int> = []
 }
 
 struct SubtitleJSONResult {

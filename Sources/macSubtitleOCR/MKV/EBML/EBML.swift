@@ -20,6 +20,7 @@ enum EBML {
     static let cluster: UInt32 = 0x1F43_B675
     static let codecID: UInt32 = 0x86
     static let codecPrivate: UInt32 = 0x63A2
+    static let flagForced: UInt32 = 0x55AA
     static let language: UInt32 = 0x22B59C
     static let languageBCP47: UInt32 = 0x22B59D
     static let seek: UInt32 = 0x4DBB

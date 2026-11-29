@@ -14,17 +14,27 @@ struct MKVTrack {
     var trackData: Data
     var idxData: String?
     var language: String?
+    /// Whether the track's FlagForced is set, so that every subtitle of it is forced.
+    var isForced = false
     /// The time of each of the track's blocks, in the order they were read, with the display duration its
     /// BlockGroup gives, if any.
     var blockTimes: [MKVBlockTime] = []
 
     /// Decodes the track's subtitles, ending any that the stream gives no end with its block's duration.
-    func subtitles() throws -> [Subtitle] {
+    ///
+    /// With `forcedOnly`, a PGS display set shows only its forced objects, unless the track itself is forced,
+    /// when it is decoded whole. Every subtitle of a forced track is forced.
+    func subtitles(forcedOnly: Bool = false) throws -> [Subtitle] {
         let subtitles = try trackData.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             if codecID == "S_HDMV/PGS" {
-                try PGS(buffer).subtitles
+                try PGS(buffer, forcedOnly: forcedOnly && !isForced).subtitles
             } else {
                 try VobSub(buffer, idxData ?? "").subtitles
+            }
+        }
+        if isForced {
+            for subtitle in subtitles {
+                subtitle.isForced = true
             }
         }
         applyBlockDurations(to: subtitles)
