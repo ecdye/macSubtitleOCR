@@ -27,7 +27,7 @@ func readFixedLengthNumberReadsEightBytesUnsigned() throws {
     try Data([0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x12, 0x34]).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
 
-    let fileHandle = try MappedFile(path: url.path)
+    let fileHandle = try FileReader(path: url.path)
     #expect(readFixedLengthNumber(from: fileHandle, length: 8) == 0x8000_0000_0000_0001)
     // Too wide a number is rejected without reading it.
     #expect(readFixedLengthNumber(from: fileHandle, length: 9) == nil)

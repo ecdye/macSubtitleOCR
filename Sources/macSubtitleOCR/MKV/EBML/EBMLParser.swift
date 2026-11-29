@@ -15,11 +15,11 @@ struct EBMLParser {
     private let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "EBML")
     /// The longest element ID Matroska allows, in bytes.
     private let maxIDLength = 4
-    private let file: MappedFile
+    private let file: FileReader
 
     // MARK: - Lifecycle
 
-    init(file: MappedFile) {
+    init(file: FileReader) {
         self.file = file
     }
 

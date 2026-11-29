@@ -12,8 +12,8 @@ import os
 class MKVFileHandler {
     // MARK: - Properties
 
-    /// The file, mapped into memory and read through its cursor.
-    let file: MappedFile
+    /// The file, read through its cursor.
+    let file: FileReader
     let endOfFile: UInt64
     let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "MKV")
     let ebmlParser: EBMLParser
@@ -24,7 +24,7 @@ class MKVFileHandler {
         guard FileManager.default.fileExists(atPath: filePath) else {
             throw macSubtitleOCRError.fileReadError("File does not exist at path: \(filePath)")
         }
-        file = try MappedFile(path: filePath)
+        file = try FileReader(path: filePath)
         endOfFile = file.count
         ebmlParser = EBMLParser(file: file)
     }

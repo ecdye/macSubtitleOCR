@@ -31,10 +31,13 @@ class MKVTrackParser: MKVFileHandler {
     // MARK: - Functions
 
     func parseTracks(for codecs: [String]) throws {
-        let subtitleTracks = try parseTrackEntries(for: codecs)
+        // A failed read ends the parse as if the file ended there, so it is reported in place of what was read.
+        let (subtitleTracks, trackData) = try file.reportingReadErrors {
+            let subtitleTracks = try parseTrackEntries(for: codecs)
+            return (subtitleTracks, extractTrackData(for: subtitleTracks) ?? [:])
+        }
 
         // Go through the tracks by number, as dictionary order changes from run to run.
-        let trackData = extractTrackData(for: subtitleTracks) ?? [:]
         for (trackNumber, data) in trackData.sorted(by: { $0.key < $1.key }) {
             if data.isEmpty {
                 print("Found empty track data for track \(trackNumber), skipping track!")
@@ -626,7 +629,7 @@ class MKVTrackParser: MKVFileHandler {
     ///
     /// The lacing bits of the flags are logged but not acted on: a laced block, which holds several frames, is
     /// read as one frame. Subtitle tracks are not laced in practice.
-    private func readTrackNumber(from file: MappedFile) -> (trackNumber: Int, timestamp: Int16)? {
+    private func readTrackNumber(from file: FileReader) -> (trackNumber: Int, timestamp: Int16)? {
         // A VINT is at most eight bytes, so its value, less the length marker, always fits in Int.
         guard let trackNumber = ebmlParser.readVINT(elementSize: true).map(Int.init),
               // The timestamp is a signed 16-bit offset from the cluster timestamp.
