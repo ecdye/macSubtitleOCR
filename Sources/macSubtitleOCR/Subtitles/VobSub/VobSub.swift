@@ -24,8 +24,8 @@ struct VobSub {
     // MARK: - Properties
 
     private var logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "VobSub")
-    /// One track per stream of the idx that lists any subtitles, in the order the idx lists them.
-    /// There is always at least one, which may be empty.
+    /// One track per stream of the idx that lists any subtitles, in index order, as the FFmpeg decoder
+    /// gives them. There is always at least one, which may be empty.
     private(set) var tracks = [Track]()
 
     /// The subtitles of the first track, for a VobSub holding a single one.
@@ -44,7 +44,7 @@ struct VobSub {
     init(_ sub: URL, _ idx: URL) throws {
         let data = try Data(contentsOf: sub)
         let idx = try VobSubIDX(idx)
-        var streams = idx.streams.filter { !$0.offsets.isEmpty }
+        var streams = idx.streams.filter { !$0.offsets.isEmpty }.sorted { $0.index < $1.index }
         if streams.isEmpty {
             streams = [idx.streams.first ?? VobSubIDX.Stream(index: 0)]
         }
