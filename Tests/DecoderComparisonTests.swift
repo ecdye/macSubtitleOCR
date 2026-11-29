@@ -221,10 +221,11 @@ private struct ProcessorSettings: Hashable {
     let maxThreads: Int
 
     init(_ command: macSubtitleOCR) {
-        languages = command.options.languages
+        // Mapped to Vision's identifiers as the CLI maps them, so `-l eng` is recognized as `en-US`.
+        fastMode = command.experimentalOptions.fastMode
+        languages = macSubtitleOCR.requestedLanguages(command.options.languages, fastMode: fastMode).languages
         invert = command.options.invert
         customWords = command.options.customWords?.split(separator: ",").map(String.init)
-        fastMode = command.experimentalOptions.fastMode
         disableLanguageCorrection = command.experimentalOptions.disableLanguageCorrection
         disableICorrection = command.options.disableICorrection
         forceOldAPI = command.experimentalOptions.forceOldAPI

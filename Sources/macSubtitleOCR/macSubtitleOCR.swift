@@ -37,12 +37,16 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
     mutating func run() async throws {
         // Vision is asked for its languages here, once, before any recognition starts alongside it.
-        _ = RecognitionLanguage.supported
+        let (requested, warnings) = Self.requestedLanguages(options.languages,
+                                                            fastMode: experimentalOptions.fastMode)
+        for warning in warnings {
+            print("Warning: \(warning)", to: &stderr)
+        }
         var failedTracks: [Int] = []
         // swiftformat:disable all
         do {
             let fileHandler = try macSubtitleOCRFileHandler(outputDirectory: outputDirectory)
-            failedTracks = try await processInput(writingTo: fileHandler)
+            failedTracks = try await processInput(requested, writingTo: fileHandler)
         } catch let macSubtitleOCRError.fileReadError(string), let macSubtitleOCRError.invalidInputFile(string),
                 let macSubtitleOCRError.ffmpegError(string), let macSubtitleOCRError.invalidRLE(string),
                 let macSubtitleOCRError.invalidODSDimensions(string) {
@@ -66,19 +70,23 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
     /// Reads the input and processes each of its subtitle tracks, returning the numbers of the tracks that
     /// failed. An input that cannot be read at all throws.
-    private func processInput(writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
+    ///
+    /// `requested` is the `-l` languages as Vision names them, from `requestedLanguages(_:fastMode:)`.
+    private func processInput(_ requested: String,
+                              writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
         #if FFMPEG
         if options.ffmpegDecoder {
-            try await processFFmpegDecoder(writingTo: fileHandler)
+            try await processFFmpegDecoder(requested, writingTo: fileHandler)
         } else {
-            try await processInternalDecoder(writingTo: fileHandler)
+            try await processInternalDecoder(requested, writingTo: fileHandler)
         }
         #else
-        try await processInternalDecoder(writingTo: fileHandler)
+        try await processInternalDecoder(requested, writingTo: fileHandler)
         #endif
     }
 
-    private func processInternalDecoder(writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
+    private func processInternalDecoder(_ requested: String,
+                                        writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
         var failedTracks: [Int] = []
 
         switch try macSubtitleOCRInput(path: input, hint: Self.ffmpegHint) {
@@ -86,7 +94,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
             let sub = try VobSub(subURL, idxURL)
             // Each stream of the idx, usually one per language, is its own track, numbered by its index.
             for track in sub.tracks {
-                await processTrack(track.index, languages: languages(adding: track.language),
+                await processTrack(track.index, languages: languages(requested, adding: track.language,
+                                                                     track: track.index),
                                    writingTo: fileHandler, failedTracks: &failedTracks) {
                     if let failure = track.failure {
                         throw macSubtitleOCRError.invalidInputFile(failure)
@@ -105,7 +114,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
             }
             for track in mkvStream.tracks {
                 logger.debug("Found subtitle track: \(track.trackNumber), Codec: \(track.codecID)")
-                await processTrack(track.trackNumber, languages: languages(adding: track.language),
+                await processTrack(track.trackNumber, languages: languages(requested, adding: track.language,
+                                                                           track: track.trackNumber),
                                    writingTo: fileHandler, failedTracks: &failedTracks) {
                     if experimentalOptions.saveSubtitleFile {
                         try mkvStream.saveSubtitleTrackData(track,
@@ -117,7 +127,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
         case let .pgs(url):
             // Open the PGS data stream
             let PGS = try PGS(url, forcedOnly: options.forcedOnly)
-            await processTrack(0, languages: options.languages, writingTo: fileHandler,
+            await processTrack(0, languages: requested, writingTo: fileHandler,
                                failedTracks: &failedTracks) { PGS.subtitles }
         }
 
@@ -134,7 +144,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
     }
 
     #if FFMPEG
-    private func processFFmpegDecoder(writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
+    private func processFFmpegDecoder(_ requested: String,
+                                      writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
         var failedTracks: [Int] = []
         // A bare VobSub .sub is a plain MPEG-PS stream: FFmpeg only gets the palette and frame size when
         // it opens the .idx, and without them it guesses a palette that turns filled glyphs hollow.
@@ -158,29 +169,53 @@ struct macSubtitleOCR: AsyncParsableCommand {
         // same files for the same input.
         for track in ffmpeg.tracks {
             logger.debug("Processing subtitle track: \(track.number)")
-            await processTrack(track.number, languages: languages(adding: track.language), writingTo: fileHandler,
-                               failedTracks: &failedTracks) { track.subtitles }
+            await processTrack(track.number, languages: languages(requested, adding: track.language,
+                                                                  track: track.number),
+                               writingTo: fileHandler, failedTracks: &failedTracks) { track.subtitles }
         }
 
         return failedTracks
     }
     #endif
 
+    /// The `-l` languages, `option`, as Vision names them, joined with commas, and the warnings to print for
+    /// the ones left out.
+    ///
+    /// Each is matched against the languages of the recognizer in use, so with `--fast-mode` one only the
+    /// accurate recognizer supports is left out with a warning. See `RecognitionLanguage.requested`.
+    static func requestedLanguages(_ option: String, fastMode: Bool) -> (languages: String, warnings: [String]) {
+        let accurate = RecognitionLanguage.supported
+        let (identifiers, warnings) = RecognitionLanguage.requested(
+            option, supported: RecognitionLanguage.supported(fastMode: fastMode), accurate: accurate)
+        return (identifiers.joined(separator: ","), warnings)
+    }
+
     /// The recognition languages for one track: the requested list plus the track's own language.
     ///
-    /// Built fresh for each track. Appending onto `options.languages` instead leaves every track
+    /// Built fresh for each track. Appending onto the requested languages instead leaves every track
     /// carrying the languages of the tracks before it, so in a file with several subtitle tracks the
     /// later ones are recognized with the earlier tracks' languages taking priority.
-    private func languages(adding trackLanguage: String?) -> String {
-        Self.recognitionLanguages(options.languages, adding: trackLanguage)
+    ///
+    /// With `--fast-mode`, a track language only the accurate recognizer supports is left out with a
+    /// warning, as an `-l` language is.
+    private func languages(_ requested: String, adding trackLanguage: String?, track: Int) -> String {
+        let fastMode = experimentalOptions.fastMode
+        if fastMode, let trackLanguage,
+           RecognitionLanguage.identifier(for: trackLanguage, supported: RecognitionLanguage.supportedFast) == nil,
+           RecognitionLanguage.identifier(for: trackLanguage, supported: RecognitionLanguage.supported) != nil {
+            print("Warning: track \(track) language '\(trackLanguage)' is not supported in fast mode, leaving it out",
+                  to: &stderr)
+        }
+        return Self.recognitionLanguages(requested, adding: trackLanguage,
+                                         supported: RecognitionLanguage.supported(fastMode: fastMode))
     }
 
     /// `requested` plus `trackLanguage`, written as Vision names it.
     ///
     /// The track's language is left out if it has none, if it is `und`, which says it is not known (FFmpeg
     /// leaves `und` out of a stream's tags, so dropping it keeps both decoders' languages alike), if Vision
-    /// does not recognize it, or if `requested` already holds it, as `en` does `eng`. `requested` is what
-    /// was asked for with `-l`, and is passed on as it is.
+    /// does not recognize it, or if `requested` already holds it, as `en` does `eng`. `requested` is passed
+    /// on as it is; the CLI gives it the `-l` languages already mapped by `requestedLanguages(_:fastMode:)`.
     static func recognitionLanguages(_ requested: String, adding trackLanguage: String?,
                                      supported: [String] = RecognitionLanguage.supported) -> String {
         guard let trackLanguage, !trackLanguage.isEmpty else { return requested }

@@ -39,7 +39,14 @@ Each subtitle track is written to `track_N.srt` (and `track_N.json` with `--json
 - `.sup`: `N` is 0
 - Other formats, read only by the FFmpeg decoder: `N` is the FFmpeg stream index
 
-A track's language, when the file gives one, is added to the OCR languages from `--languages`.
+### Languages
+
+`--languages` (`-l`, default `en`) takes a comma-separated list of languages, as ISO 639-1 (`en`), ISO 639-2 (`eng`, `fre` or `fra`) or BCP 47 (`en-US`, `zh-Hant`, `pt-BR`) codes.
+Each is passed to Vision as the identifier Vision uses for that language, so `en`, `eng` and `en-GB` all become `en-US`, and `zh` and `chi` become `zh-Hans`.
+A language Vision cannot recognize on this Mac is left out with a warning; if none is left, English is used.
+Fast mode (`--fast-mode`) recognizes only English, French, Italian, German, Spanish and Portuguese, so other languages are left out with a warning there too.
+
+A track's language, when the file gives one, is added to the OCR languages from `--languages` in the same way.
 
 ### Forced Subtitles
 

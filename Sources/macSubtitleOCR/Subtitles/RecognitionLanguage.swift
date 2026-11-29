@@ -16,7 +16,7 @@ import Vision
 /// BCP 47 tag (Matroska's LanguageBCP47). Vision's `recognitionLanguages` takes only the identifiers it
 /// lists as supported, such as `en-US`, `fr-FR`, `pt-BR` and `zh-Hans`, and ignores anything else.
 enum RecognitionLanguage {
-    /// The languages Vision recognizes on this Mac, as it names them.
+    /// The languages Vision's accurate recognizer recognizes on this Mac, as it names them.
     ///
     /// The list grows with each macOS release, so it is asked for, not written down. It is read from the
     /// accurate recognizer, which supports every language the fast one does and more. The macOS 15
@@ -25,13 +25,24 @@ enum RecognitionLanguage {
     /// Vision is asked once, the first time the list is used; a `static let` is initialized exactly once even
     /// when several threads reach it together. The CLI reads it before it starts recognizing (see
     /// `macSubtitleOCR.run()`), so the query never runs alongside recognition.
-    static let supported: [String] = {
+    static let supported: [String] = query(.accurate, fallback: fallback)
+
+    /// The languages Vision's fast recognizer (`--fast-mode`) recognizes on this Mac, a few Latin script
+    /// languages. Asked for once, like `supported`, and before recognition starts.
+    static let supportedFast: [String] = query(.fast, fallback: fastFallback)
+
+    /// The languages the recognizer `--fast-mode` picks recognizes.
+    static func supported(fastMode: Bool) -> [String] {
+        fastMode ? supportedFast : supported
+    }
+
+    private static func query(_ level: VNRequestTextRecognitionLevel, fallback: [String]) -> [String] {
         let request = VNRecognizeTextRequest()
         request.revision = VNRecognizeTextRequestRevision3
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = level
         let languages = (try? request.supportedRecognitionLanguages()) ?? []
         return languages.isEmpty ? fallback : languages
-    }()
+    }
 
     /// For when Vision cannot be asked: the languages the accurate recognizer has listed since before
     /// macOS 14, the oldest this runs on, so none of them is one this Mac might lack.
@@ -39,6 +50,47 @@ enum RecognitionLanguage {
         "en-US", "fr-FR", "it-IT", "de-DE", "es-ES", "pt-BR", "zh-Hans", "zh-Hant", "yue-Hans", "yue-Hant",
         "ko-KR", "ja-JP", "ru-RU", "uk-UA"
     ]
+
+    /// For when Vision cannot be asked about the fast recognizer: the languages it has listed since before
+    /// macOS 14.
+    static let fastFallback = ["en-US", "fr-FR", "it-IT", "de-DE", "es-ES", "pt-BR"]
+
+    /// What `-l` gives when none of the languages asked for can be recognized: English, the option's default.
+    static let defaultLanguage = "en"
+
+    /// The languages `option`, the value of `-l`, asks for, written as Vision names them, with a warning for
+    /// each one left out.
+    ///
+    /// Each comma-separated value is mapped as a track's language is, by `identifier(for:supported:)`, so
+    /// `eng`, `en` and `en-US` all become `en-US`, the identifier Vision lists, and a language asked for
+    /// twice is passed once. A value Vision does not recognize at the recognition level in use is left out,
+    /// rather than passed on for Vision to ignore or fail on. `accurate` is what the accurate recognizer
+    /// supports; when it differs from `supported`, `--fast-mode` is on, and a language only the accurate
+    /// recognizer supports is said to need accurate mode. If nothing is left, `defaultLanguage` is used.
+    static func requested(_ option: String, supported: [String],
+                          accurate: [String]? = nil) -> (identifiers: [String], warnings: [String]) {
+        var identifiers: [String] = []
+        var warnings: [String] = []
+        for value in option.split(separator: ",") {
+            let value = value.trimmingCharacters(in: .whitespaces)
+            guard !value.isEmpty else { continue }
+            if let identifier = identifier(for: value, supported: supported) {
+                if !identifiers.contains(identifier) {
+                    identifiers.append(identifier)
+                }
+            } else if let accurate, accurate != supported, identifier(for: value, supported: accurate) != nil {
+                warnings.append("Language '\(value)' is not supported in fast mode, leaving it out")
+            } else {
+                warnings.append("Language '\(value)' is not supported by Vision, leaving it out")
+            }
+        }
+        if identifiers.isEmpty, let fallback = identifier(for: defaultLanguage, supported: supported)
+            ?? supported.first {
+            warnings.append("No supported language given with --languages, using \(fallback)")
+            identifiers.append(fallback)
+        }
+        return (identifiers, warnings)
+    }
 
     /// The tags that say a track has no single language: undetermined, multiple, no linguistic content and
     /// uncoded languages.
