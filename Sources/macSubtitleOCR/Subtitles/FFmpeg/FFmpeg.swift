@@ -25,7 +25,8 @@ struct FFmpeg {
     // MARK: - Properties
 
     private let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "FFmpeg")
-    /// The decoded subtitles of each bitmap subtitle stream, by FFmpeg stream index.
+    /// The decoded subtitles of each bitmap subtitle stream, by FFmpeg stream index. A stream that
+    /// continues an earlier one, as a repeated VobSub `index:` does, is kept under the earlier stream.
     private(set) var subtitleTracks = [Int: [Subtitle]]()
     /// The bitmap subtitle tracks that decoded to any subtitles, in track number order.
     private(set) var tracks: [Track] = []
@@ -50,9 +51,13 @@ struct FFmpeg {
             throw macSubtitleOCRError.ffmpegError("FFmpeg failed to find stream info")
         }
 
+        let container = Self.containerTracks(fmtCtx!, path: sub)
+
         // Open a decoder for each bitmap subtitle stream and have the demuxer drop every other stream's
         // packets, so it does not read video and audio data, or decode text subtitles, for nothing.
         var streamsToProcess = [Int: FFStream]()
+        // The stream whose track each stream's subtitles go to: its own, unless it continues another.
+        var trackStreams = [Int: Int]()
         for i in 0 ..< Int(fmtCtx!.pointee.nb_streams) {
             let stream = fmtCtx!.pointee.streams[i]!
             let codecParameters = stream.pointee.codecpar!
@@ -60,10 +65,16 @@ struct FFmpeg {
                 stream.pointee.discard = AVDISCARD_ALL
                 continue
             }
+            if let first = Self.streamContinued(by: i, in: container, among: trackStreams.values) {
+                streamsToProcess[i] = streamsToProcess[first]
+                trackStreams[i] = first
+                continue
+            }
             do {
                 streamsToProcess[i] = try FFStream(
                     codecParameters: codecParameters, timeBase: stream.pointee.time_base,
                     isForcedTrack: stream.pointee.disposition & AV_DISPOSITION_FORCED != 0, forcedOnly: forcedOnly)
+                trackStreams[i] = i
             } catch {
                 print("Warning: skipping subtitle stream \(i): \(error)", to: &stderr)
                 stream.pointee.discard = AVDISCARD_ALL
@@ -72,14 +83,19 @@ struct FFmpeg {
 
         bitmapStreamCount = streamsToProcess.count
         if !streamsToProcess.isEmpty {
-            processSubtitleTracks(fmtCtx: fmtCtx, streams: streamsToProcess)
+            processSubtitleTracks(fmtCtx: fmtCtx, streams: streamsToProcess, trackStreams: trackStreams)
         }
 
-        let container = Self.containerTracks(fmtCtx!, path: sub)
-        let numbers = Self.trackNumbers(for: Array(subtitleTracks.keys), containerNumbers: container.numbers)
+        let numbering = Self.trackNumbers(for: Array(subtitleTracks.keys), containerNumbers: container.numbers)
+        if numbering.fellBack {
+            print("Warning: could not match the subtitle streams of \(sub) to its track numbers, so its tracks "
+                + "are numbered by stream index; output file names may differ from the internal decoder's",
+                to: &stderr)
+        }
+        let numbers = numbering.numbers
         tracks = subtitleTracks.map { index, subtitles in
             let metadata = fmtCtx!.pointee.streams[index]!.pointee.metadata
-            let language = numbers[index] == container.numbers[index] ? container.languages[index] : nil
+            let language = numbers[index] == container.numbers?[index] ? container.languages[index] : nil
             return Track(number: numbers[index]!, language: language ?? Self.language(from: metadata),
                          subtitles: subtitles)
         }.sorted { $0.number < $1.number }
@@ -89,25 +105,52 @@ struct FFmpeg {
 
     /// The track number of each of `streams`, by stream index: its number in `containerNumbers`, so that
     /// both decoders name their output files alike. Unless that gives every stream a distinct number, each
-    /// is numbered by its stream index instead.
-    static func trackNumbers(for streams: [Int], containerNumbers: [Int: Int]) -> [Int: Int] {
-        let numbers = streams.compactMap { containerNumbers[$0] }
-        guard numbers.count == streams.count, Set(numbers).count == numbers.count, numbers.allSatisfy({ $0 >= 0 }) else {
-            return Dictionary(uniqueKeysWithValues: streams.map { ($0, $0) })
+    /// is numbered by its stream index instead. `fellBack` says so when the container does number its
+    /// streams, that is when `containerNumbers` is not nil, as the numbers may then differ from the
+    /// internal decoder's.
+    static func trackNumbers(for streams: [Int],
+                             containerNumbers: [Int: Int]?) -> (numbers: [Int: Int], fellBack: Bool) {
+        let numbers = streams.compactMap { containerNumbers?[$0] }
+        guard let containerNumbers, numbers.count == streams.count, Set(numbers).count == numbers.count,
+              numbers.allSatisfy({ $0 >= 0 }) else {
+            return (Dictionary(uniqueKeysWithValues: streams.map { ($0, $0) }), containerNumbers != nil)
         }
-        return Dictionary(uniqueKeysWithValues: streams.map { ($0, containerNumbers[$0]!) })
+        return (Dictionary(uniqueKeysWithValues: streams.map { ($0, containerNumbers[$0]!) }), false)
+    }
+
+    /// How a container numbers its streams, where it has numbers the internal decoder uses.
+    struct ContainerTracks {
+        /// The container's number for each stream, by stream index, or nil when it does not number them,
+        /// as a PGS .sup does not. Empty when it does, but its numbers could not be matched to the streams.
+        var numbers: [Int: Int]?
+        /// The language the internal decoder reads for each stream, by stream index.
+        var languages: [Int: String] = [:]
+        /// Whether streams with the same number are one track, as in a VobSub idx.
+        var mergesRepeatedNumbers = false
+    }
+
+    /// The stream among `opened` whose track stream `index` continues, if any.
+    ///
+    /// A VobSub idx may list the same `index:` again after another stream. The internal decoder carries on
+    /// the stream it already has there, as FFmpeg's demuxer does since FFmpeg 9.0. Earlier demuxers make a
+    /// new stream with that ID, so here the two share one decoder and their subtitles make one track.
+    static func streamContinued(by index: Int, in container: ContainerTracks,
+                                among opened: some Sequence<Int>) -> Int? {
+        guard container.mergesRepeatedNumbers, let number = container.numbers?[index] else { return nil }
+        return opened.filter { $0 != index && container.numbers?[$0] == number }.min()
     }
 
     /// The container's own number for each stream, by stream index, where it has one the internal decoder
     /// uses: the Matroska track number, or the `index:` of a VobSub idx stream. For Matroska, also the
     /// language the internal decoder reads, as FFmpeg's tag leaves out LanguageBCP47.
     private static func containerTracks(_ fmtCtx: UnsafeMutablePointer<AVFormatContext>,
-                                        path: String) -> (numbers: [Int: Int], languages: [Int: String]) {
+                                        path: String) -> ContainerTracks {
         let streams = (0 ..< Int(fmtCtx.pointee.nb_streams)).map { fmtCtx.pointee.streams[$0]! }
         switch String(cString: fmtCtx.pointee.iformat.pointee.name) {
         case "vobsub":
             // The demuxer gives each stream the `index:` of its `id:` line as its ID.
-            return (Dictionary(uniqueKeysWithValues: streams.indices.map { ($0, Int(streams[$0].pointee.id)) }), [:])
+            let numbers = Dictionary(uniqueKeysWithValues: streams.indices.map { ($0, Int(streams[$0].pointee.id)) })
+            return ContainerTracks(numbers: numbers, mergesRepeatedNumbers: true)
         case let name where name.split(separator: ",").contains("matroska"):
             // The demuxer leaves stream IDs unset, but makes a stream of each TrackEntry, in order. Its
             // subtitle streams are then the subtitle TrackEntries, unless it passed one over.
@@ -116,12 +159,12 @@ struct FFmpeg {
             }
             guard let parser = try? MKVTrackParser(filePath: path), (try? parser.parseTrackEntries(for: [])) != nil,
                   parser.subtitleTrackEntryNumbers.count == subtitleStreams.count else {
-                return ([:], [:])
+                return ContainerTracks(numbers: [:])
             }
             let numbers = Dictionary(uniqueKeysWithValues: zip(subtitleStreams, parser.subtitleTrackEntryNumbers))
-            return (numbers, numbers.compactMapValues { parser.languages[$0] })
+            return ContainerTracks(numbers: numbers, languages: numbers.compactMapValues { parser.languages[$0] })
         default:
-            return ([:], [:])
+            return ContainerTracks()
         }
     }
 
@@ -136,8 +179,10 @@ struct FFmpeg {
 
     // MARK: - Methods
 
+    /// Decodes the packets of `streams`, keeping each stream's subtitles under the stream whose track
+    /// `trackStreams` says they belong to.
     private mutating func processSubtitleTracks(fmtCtx: UnsafeMutablePointer<AVFormatContext>?,
-                                                streams: [Int: FFStream]) {
+                                                streams: [Int: FFStream], trackStreams: [Int: Int]) {
         // Allocate packet
         var packet = av_packet_alloc()
         defer { av_packet_free(&packet) }
@@ -152,15 +197,16 @@ struct FFmpeg {
             }
             logger.debug("Got packet for stream \(streamNumber)")
             if let frame = decode(packet!, stream: stream, streamNumber: streamNumber) {
-                frames[streamNumber, default: []].append(frame)
+                frames[trackStreams[streamNumber] ?? streamNumber, default: []].append(frame)
             }
             stream.lastPacketPTS = packet!.pointee.pts
         }
 
         // Drain decoders that hold subtitles back. FFmpeg only passes the empty packet on to decoders
-        // with AV_CODEC_CAP_DELAY, so for the others this returns nothing.
+        // with AV_CODEC_CAP_DELAY, so for the others this returns nothing. A decoder that streams share is
+        // drained once.
         av_packet_unref(packet)
-        for (streamNumber, stream) in streams {
+        for (streamNumber, stream) in streams where trackStreams[streamNumber] == streamNumber {
             while let frame = decode(packet!, stream: stream, streamNumber: streamNumber) {
                 frames[streamNumber, default: []].append(frame)
             }
