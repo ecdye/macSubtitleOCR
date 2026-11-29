@@ -18,7 +18,7 @@ import Testing
 // track's language out of the recognition languages.
 
 @Test func trackLanguageIsAddedToTheRequestedOnes() {
-    #expect(macSubtitleOCR.recognitionLanguages("en", adding: "fre") == "en,fre")
+    #expect(macSubtitleOCR.recognitionLanguages("en", adding: "fre") == "en,fr-FR")
     #expect(macSubtitleOCR.recognitionLanguages("en,de", adding: "pt-BR") == "en,de,pt-BR")
 }
 
@@ -66,8 +66,8 @@ func ffmpegNumbersTracksAsTheInternalDecoderDoes(path: String) throws {
 }
 
 @Test func sintelTrackNumbersAndLanguages() throws {
-    #expect(try ffmpegTracks(of: TestFilePaths.mkv.path) == [1: "en,eng", 2: "en,eng"])
-    #expect(try ffmpegTracks(of: sintelIDX) == [0: "en,en"])
+    #expect(try ffmpegTracks(of: TestFilePaths.mkv.path) == [1: "en", 2: "en"])
+    #expect(try ffmpegTracks(of: sintelIDX) == [0: "en"])
     #expect(try FFmpeg(TestFilePaths.sup.path).tracks.map(\.number) == [0])
 }
 
@@ -81,7 +81,7 @@ func ffmpegNumbersTracksAsTheInternalDecoderDoes(path: String) throws {
     #expect(ffmpeg.tracks.map(\.number) == [2, 3])
     #expect(ffmpeg.tracks.map(\.language) == ["fre", "und"])
     #expect(try ffmpegTracks(of: mkv) == internalTracks(of: mkv))
-    #expect(try internalTracks(of: mkv) == [2: "en,fre", 3: "en"])
+    #expect(try internalTracks(of: mkv) == [2: "en,fr-FR", 3: "en"])
 }
 
 private let mkvmerge = ["/opt/homebrew/bin/mkvmerge", "/usr/local/bin/mkvmerge"].first {
