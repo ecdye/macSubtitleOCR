@@ -699,3 +699,113 @@ func lastCaptionBeforeTrailingBytesHasNoEnd(trailing: Int) throws {
     #expect(decoded.map(\.endTimestamp) == ffmpeg.map(\.endTimestamp))
 }
 #endif
+
+// Issue #188: a segment with no payload in the middle of a display set ended it, so the segments after it
+// were read as a display set of their own with no presentation composition, and the caption was lost. And
+// a caption ended at whatever segment came after its display set, so a stray segment between display sets
+// cut it short.
+
+/// A caption at 1 with a segment of `type` and no payload among its segments, cleared at 2.
+private func emptySegmentStream(_ type: UInt8) -> [UInt8] {
+    presentation(at: 1, objects: [(id: 0, x: 100, y: 900)]) + window(at: 1) + segment(type, at: 1)
+        + palette(at: 1) + object(at: 1, id: 0, width: 4, height: 2, color: 1) + end(at: 1)
+        + presentation(at: 2, state: 0x00, objects: []) + window(at: 2) + end(at: 2)
+}
+
+/// A caption at 1, the segments `stray` at 2, between display sets, and a clear at 3.
+private func straySegmentStream(_ stray: [UInt8]) -> [UInt8] {
+    presentation(at: 1, objects: [(id: 0, x: 100, y: 900)]) + window(at: 1) + palette(at: 1)
+        + object(at: 1, id: 0, width: 4, height: 2, color: 1) + end(at: 1)
+        + stray
+        + presentation(at: 3, state: 0x00, objects: []) + window(at: 3) + end(at: 3)
+}
+
+/// A caption at 1, a stray end segment at 2, the caption sent again as an acquisition point at 3, and a
+/// clear at 4.
+private let strayEndBeforeResendStream: [UInt8] =
+    presentation(at: 1, objects: [(id: 0, x: 100, y: 900)]) + window(at: 1) + palette(at: 1)
+        + object(at: 1, id: 0, width: 4, height: 2, color: 1) + end(at: 1)
+        + end(at: 2)
+        + presentation(at: 3, state: 0x40, objects: [(id: 0, x: 100, y: 900)]) + window(at: 3) + palette(at: 3)
+        + object(at: 3, id: 0, width: 4, height: 2, color: 1) + end(at: 3)
+        + presentation(at: 4, state: 0x00, objects: []) + window(at: 4) + end(at: 4)
+
+@Test(arguments: [UInt8(0x14), 0x15, 0x16, 0x17, 0x42])
+func emptySegmentDoesNotEndDisplaySet(type: UInt8) throws {
+    // FFmpeg loses the caption when the segment with no payload is a presentation composition. It reads
+    // the video size from past the end of the segment, gets 0x0, and then rejects the caption's object as
+    // larger than the video. That is not copied: the caption is read as if the empty segment were not there.
+    let subtitles = try parse(emptySegmentStream(type))
+
+    #expect(subtitles.count == 1)
+    #expect(subtitles.first?.startTimestamp == 1)
+    #expect(subtitles.first?.endTimestamp == 2)
+    #expect(subtitles.first?.imageData == Data(repeating: 1, count: 8))
+}
+
+@Test(arguments: [
+    window(at: 2),
+    palette(at: 2),
+    end(at: 2),
+    segment(0x17, at: 2) + segment(0x80, at: 2)
+])
+func straySegmentDoesNotEndCaption(stray: [UInt8]) throws {
+    let subtitles = try parse(straySegmentStream(stray))
+
+    #expect(subtitles.count == 1)
+    #expect(subtitles.first?.startTimestamp == 1)
+    #expect(subtitles.first?.endTimestamp == 3)
+}
+
+@Test func strayEndSegmentDoesNotTakeCaptionDown() throws {
+    // The caption sent again at 3 is the one still on screen, so it goes on until the clear.
+    let subtitles = try parse(strayEndBeforeResendStream)
+
+    #expect(subtitles.count == 1)
+    #expect(subtitles.first?.startTimestamp == 1)
+    #expect(subtitles.first?.endTimestamp == 4)
+}
+
+@Test func emptyPresentationCompositionDoesNotEndCaption() throws {
+    // Nor does FFmpeg, which cannot read its video size, take the caption down there.
+    let subtitles = try parse(straySegmentStream(segment(0x16, at: 2) + end(at: 2)))
+
+    #expect(subtitles.count == 1)
+    #expect(subtitles.first?.startTimestamp == 1)
+    #expect(subtitles.first?.endTimestamp == 3)
+}
+
+#if FFMPEG
+@Test(arguments: [
+    ("empty palette", emptySegmentStream(0x14)),
+    ("empty object", emptySegmentStream(0x15)),
+    ("empty window", emptySegmentStream(0x17)),
+    ("empty unknown", emptySegmentStream(0x42)),
+    ("empty presentation", straySegmentStream(segment(0x16, at: 2) + end(at: 2))),
+    ("stray window", straySegmentStream(window(at: 2))),
+    ("stray palette", straySegmentStream(palette(at: 2))),
+    ("stray end", straySegmentStream(end(at: 2))),
+    ("stray empty segments", straySegmentStream(segment(0x17, at: 2) + segment(0x80, at: 2))),
+    ("stray end before resend", strayEndBeforeResendStream)
+])
+func displaySetBoundsMatchFFmpegDecoder(name: String, stream: [UInt8]) throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("pgs-bounds-\(UUID().uuidString).sup")
+    try Data(stream).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    func cues(_ subtitles: [Subtitle]) throws -> [[String]] {
+        try subtitles.map { subtitle in
+            try [
+                "\(subtitle.startTimestamp ?? -1)-\(subtitle.endTimestamp ?? -1)",
+                "\(subtitle.imageXOffset ?? -1),\(subtitle.imageYOffset ?? -1)",
+                "\(subtitle.imageWidth ?? -1)x\(subtitle.imageHeight ?? -1)",
+                shownColors(subtitle).map { String($0, radix: 16) }.joined(separator: " ")
+            ]
+        }
+    }
+    let ffmpeg = try cues(FFmpeg(url.path).subtitleTracks.values.first ?? [])
+    let decoded = try cues(PGS(url).subtitles)
+    #expect(!decoded.isEmpty, "\(name)")
+    #expect(decoded == ffmpeg, "\(name)")
+}
+#endif

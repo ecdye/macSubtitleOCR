@@ -72,19 +72,22 @@ struct PGS {
         var showing: Subtitle?
         while offset + pgsHeaderLength <= buffer.count {
             logger.debug("Parsing subtitle at offset: \(offset)")
-            guard let subtitle = parseNextSubtitle(buffer, &offset)
-            else {
-                showing = nil
-                if offset + pgsHeaderLength > buffer.count {
-                    break
+            let (isComposed, shown) = parseNextSubtitle(buffer, &offset)
+            guard let subtitle = shown else {
+                // A display set with a presentation composition that shows nothing, such as a clear, takes
+                // the caption down. Segments with no presentation composition, such as a stray end segment,
+                // change nothing on screen.
+                if isComposed {
+                    showing = nil
                 }
                 continue
             }
 
-            // The next display set takes the caption down or replaces it, so it ends there. With no display
-            // set after it, as at the end of the stream, its end is unknown, as in FFmpeg, and is filled in
-            // from the MKV block duration or when the SRT is written.
-            let endTimestamp = getSegmentTimestamp(from: buffer, offset: offset)
+            // The next presentation composition takes the caption down or replaces it, so it ends there,
+            // whatever segments come before it. With none after it, as at the end of the stream, its end
+            // is unknown, as in FFmpeg, and is filled in from the MKV block duration or when the SRT is
+            // written.
+            let endTimestamp = nextPresentationTimestamp(in: buffer, from: offset)
 
             // Streams send the caption on screen again, typically as an acquisition point, so that a
             // player starting there can show it. The screen does not change, so the caption goes on.
@@ -99,15 +102,20 @@ struct PGS {
         }
     }
 
-    /// Reads one display set, up to and including its end segment, and returns the subtitle it shows.
+    /// Reads one display set, up to and including its end segment, and returns whether it has a
+    /// presentation composition and the subtitle it shows.
     ///
     /// The presentation composition says which objects are shown, where, and with which palette. They may
     /// have been defined in this display set or earlier in the epoch. Several objects, such as a caption at
     /// the top of the screen and another at the bottom, are drawn onto one image at their positions, so OCR
     /// reads them top to bottom. Display sets that show nothing, such as the one clearing the screen,
-    /// return nil.
+    /// return no subtitle.
+    ///
+    /// A segment with no payload, which a damaged stream can have, is passed over without ending the
+    /// display set, as in FFmpeg. Even a presentation composition with no payload changes nothing, although
+    /// FFmpeg, reading a 0x0 video size from past its end, then rejects the objects that follow it.
     private mutating func parseNextSubtitle(_ buffer: UnsafeRawBufferPointer,
-                                            _ offset: inout Int) -> Subtitle? {
+                                            _ offset: inout Int) -> (isComposed: Bool, subtitle: Subtitle?) {
         var compositionObjects: [CompositionObject] = []
         var paletteID: UInt8 = 0
         var pendingObject: (id: UInt16, ods: ODS)?
@@ -127,7 +135,7 @@ struct PGS {
 
             // End of display set
             guard segmentType != 0x80 else { break }
-            guard segmentLength != 0 else { return nil }
+            guard segmentLength != 0 else { continue }
 
             guard offset + segmentLength <= buffer.count else {
                 print("Segment of length \(segmentLength) extends past the end of the stream, " +
@@ -210,6 +218,13 @@ struct PGS {
             }
         }
 
+        guard let startTimestamp else { return (false, nil) }
+        return (true, makeSubtitle(compositionObjects, paletteID, startTimestamp))
+    }
+
+    /// Builds the subtitle a presentation composition shows, or nil if it shows nothing.
+    private func makeSubtitle(_ compositionObjects: [CompositionObject], _ paletteID: UInt8,
+                              _ startTimestamp: TimeInterval) -> Subtitle? {
         guard let pds = epochPalettes[paletteID] else { return nil }
         let shown = compositionObjects.compactMap { composition in
             epochObjects[composition.objectID].map { (composition: composition, ods: $0) }
@@ -220,7 +235,7 @@ struct PGS {
         } catch {
             // Like an object that fails its size checks, a display set that cannot be decoded shows nothing,
             // and the rest of the stream is still read.
-            print("Skipping PGS display set at \(startTimestamp ?? 0) s: \(error)", to: &stderr)
+            print("Skipping PGS display set at \(startTimestamp) s: \(error)", to: &stderr)
             return nil
         }
     }
@@ -377,9 +392,23 @@ struct PGS {
         return compositionObjects
     }
 
+    /// The presentation timestamp of the first presentation composition segment at or after `offset`,
+    /// passing over any other segments and any with no payload, or nil if there is none. A missing end
+    /// timestamp is filled in from the MKV block duration, or when the SRT is written.
+    private func nextPresentationTimestamp(in buffer: UnsafeRawBufferPointer, from offset: Int) -> TimeInterval? {
+        var offset = offset
+        while offset + pgsHeaderLength <= buffer.count {
+            let segmentLength = getSegmentLength(from: buffer, offset: offset)
+            if buffer[offset + 10] == 0x16, segmentLength != 0 {
+                return getSegmentTimestamp(from: buffer, offset: offset)
+            }
+            offset += pgsHeaderLength + segmentLength
+        }
+        return nil
+    }
+
     /// Reads the presentation timestamp from the segment header at `offset`, or nil if the header is
-    /// not fully present, as after the last segment. A missing end timestamp is filled in from the MKV
-    /// block duration, or when the SRT is written.
+    /// not fully present.
     private func getSegmentTimestamp(from pointer: UnsafeRawBufferPointer, offset: Int) -> TimeInterval? {
         guard offset >= 0, offset + pgsHeaderLength <= pointer.count else { return nil }
         return TimeInterval(pointer.loadUnaligned(fromByteOffset: offset + 2, as: UInt32.self).bigEndian) / 90000
