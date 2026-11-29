@@ -16,14 +16,13 @@ import Testing
 
 // MARK: - EBMLParser
 
-/// Writes `bytes` to a temporary file and runs `body` with a parser and handle reading it from the start.
-private func withParser<T>(_ bytes: [UInt8], _ body: (EBMLParser, FileHandle) throws -> T) throws -> T {
+/// Writes `bytes` to a temporary file and runs `body` with a parser and the mapped file it reads from the start.
+private func withParser<T>(_ bytes: [UInt8], _ body: (EBMLParser, MappedFile) throws -> T) throws -> T {
     let url = URL.temporaryDirectory.appendingPathComponent("EBMLParserTests-\(UUID().uuidString).bin")
     try Data(bytes).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
-    let fileHandle = try FileHandle(forReadingFrom: url)
-    defer { try? fileHandle.close() }
-    return try body(EBMLParser(fileHandle: fileHandle), fileHandle)
+    let fileHandle = try MappedFile(path: url.path)
+    return try body(EBMLParser(file: fileHandle), fileHandle)
 }
 
 @Test(arguments: [false, true])

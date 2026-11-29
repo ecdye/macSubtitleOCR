@@ -15,12 +15,12 @@ struct EBMLParser {
     private let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "EBML")
     /// The longest element ID Matroska allows, in bytes.
     private let maxIDLength = 4
-    private let fileHandle: FileHandle
+    private let file: MappedFile
 
     // MARK: - Lifecycle
 
-    init(fileHandle: FileHandle) {
-        self.fileHandle = fileHandle
+    init(file: MappedFile) {
+        self.file = file
     }
 
     // MARK: - Functions
@@ -52,7 +52,7 @@ struct EBMLParser {
     /// A VINT is at most eight bytes, so a first byte of zero, which has no length marker, is not one. Only
     /// that byte is read; callers treat `nil` as the end of the element they are reading.
     private func readVINTAndLength(elementSize: Bool = false) -> (value: UInt64, length: Int)? {
-        guard let firstByte = fileHandle.readData(ofLength: 1).first else { return nil }
+        guard let firstByte = file.readByte() else { return nil }
         guard firstByte != 0 else {
             logger.debug("VINT has a first byte of zero, stopping")
             return nil
@@ -72,7 +72,7 @@ struct EBMLParser {
             value &= ~UInt64(mask)
         }
 
-        let rest = fileHandle.readData(ofLength: length - 1)
+        let rest = file.readBytes(ofLength: length - 1)
         guard rest.count == length - 1 else { return nil }
         for byte in rest {
             value = (value << 8) | UInt64(byte)
