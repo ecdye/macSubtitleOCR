@@ -228,7 +228,7 @@ struct SubtitleProcessor {
 
         let (subtitleText, subtitleLines) = await recognizer(subImage)
         let correctedText: String
-        if language.contains("en"), !disableICorrection {
+        if Self.correctsEnglishI(for: language), !disableICorrection {
             let pattern = #"\bl\b"# // Replace l with I when it's a single character
             correctedText = subtitleText.replacingOccurrences(of: pattern, with: "I", options: .regularExpression)
         } else {
@@ -369,6 +369,17 @@ struct SubtitleProcessor {
                 }
             }
         }
+    }
+
+    /// True when the first of `languages`, comma-separated, is English, so a lone `l` is read as `I`.
+    ///
+    /// Only the first language counts: it is the track's own when the track gives one, and `-l` keeps
+    /// English in the list for every track by default, so a French track's `l'` would otherwise become
+    /// `I'`. English is told by the language subtag, not by a substring of the list.
+    static func correctsEnglishI(for languages: String) -> Bool {
+        guard let first = languages.split(separator: ",").first else { return false }
+        let code = first.trimmingCharacters(in: .whitespaces)
+        return Locale.Language(identifier: Locale.canonicalLanguageIdentifier(from: code)).languageCode == .english
     }
 
     /// True when every requested language is written in the Latin script.

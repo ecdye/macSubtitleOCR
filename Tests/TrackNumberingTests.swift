@@ -18,8 +18,8 @@ import Testing
 // track's language out of the recognition languages.
 
 @Test func trackLanguageIsAddedToTheRequestedOnes() {
-    #expect(macSubtitleOCR.recognitionLanguages("en", adding: "fre") == "en,fr-FR")
-    #expect(macSubtitleOCR.recognitionLanguages("en,de", adding: "pt-BR") == "en,de,pt-BR")
+    #expect(macSubtitleOCR.recognitionLanguages("en", adding: "fre") == "fr-FR,en")
+    #expect(macSubtitleOCR.recognitionLanguages("en,de", adding: "pt-BR") == "pt-BR,en,de")
 }
 
 /// `und` says the language is not known. FFmpeg drops it from a stream's tags, and Vision cannot use it.
