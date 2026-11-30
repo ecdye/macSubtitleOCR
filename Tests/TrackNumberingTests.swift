@@ -81,7 +81,7 @@ func ffmpegNumbersTracksAsTheInternalDecoderDoes(path: String) throws {
     #expect(ffmpeg.tracks.map(\.number) == [2, 3])
     #expect(ffmpeg.tracks.map(\.language) == ["fre", "und"])
     #expect(try ffmpegTracks(of: mkv) == internalTracks(of: mkv))
-    #expect(try internalTracks(of: mkv) == [2: "en,fr-FR", 3: "en"])
+    #expect(try internalTracks(of: mkv) == [2: "fr-FR,en", 3: "en"])
 }
 
 private let mkvmerge = ["/opt/homebrew/bin/mkvmerge", "/usr/local/bin/mkvmerge"].first {
@@ -106,7 +106,7 @@ func ffmpegTakesTheMatroskaLanguageAsTheInternalDecoderDoes() throws {
 
     #expect(try FFmpeg(mkv).tracks.map(\.language) == ["pt-BR", "und"])
     #expect(try ffmpegTracks(of: mkv) == internalTracks(of: mkv))
-    #expect(try internalTracks(of: mkv) == [1: "en,pt-BR", 2: "en"])
+    #expect(try internalTracks(of: mkv) == [1: "pt-BR,en", 2: "en"])
 }
 
 /// Streams the container does not number, or numbers alike, are numbered by stream index.
