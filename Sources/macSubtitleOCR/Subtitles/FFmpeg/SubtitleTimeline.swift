@@ -51,9 +51,10 @@ struct DecodedSubtitleFrame {
 enum SubtitleTimeline {
     static func subtitles(from frames: [DecodedSubtitleFrame]) -> [Subtitle] {
         var subtitles: [Subtitle] = []
-        // The cue on screen, when it times out if nothing replaces it first, and whether its end is
-        // unknown, which leaves it to the SRT writer unless an empty frame clears the screen.
-        var showing: (subtitle: Subtitle, timeout: TimeInterval?, unknownEnd: Bool)?
+        // The cue on screen, by its position in `subtitles`, when it times out if nothing replaces it first,
+        // and whether its end is unknown, which leaves it to the SRT writer unless an empty frame clears the
+        // screen.
+        var showing: (position: Int, timeout: TimeInterval?, unknownEnd: Bool)?
 
         let ordered = frames.enumerated()
             .sorted { ($0.element.start, $0.offset) < ($1.element.start, $1.offset) }
@@ -61,35 +62,36 @@ enum SubtitleTimeline {
 
         for frame in ordered {
             let start = frame.start
-            let image = frame.rects.isEmpty ? nil : composite(frame.rects)
+            let image = frame.rects.isEmpty
+                ? nil
+                : composite(frame.rects, index: subtitles.count + 1, startTimestamp: start)
 
             if let current = showing {
-                if let image, current.subtitle.hasSameImage(as: image), current.timeout.map({ start < $0 }) ?? true {
+                let subtitle = subtitles[current.position]
+                if let image, subtitle.hasSameImage(as: image), current.timeout.map({ start < $0 }) ?? true {
                     // The same page sent again: the caption is still up, only its timeout moves.
                     if let timeout = frame.timeout {
-                        showing = (current.subtitle, timeout, false)
+                        showing = (current.position, timeout, false)
                     }
                     continue
                 }
                 // Anything else on screen, or nothing at all, takes the current caption down. With no
                 // known end, only an empty frame says when it went; the SRT writer times the rest.
                 if !current.unknownEnd || image == nil {
-                    current.subtitle.endTimestamp = min(current.timeout ?? start, start)
+                    subtitles[current.position] = subtitle.ending(at: min(current.timeout ?? start, start))
                 }
                 showing = nil
             }
 
             guard let image else { continue }
-            image.index = subtitles.count + 1
-            image.startTimestamp = start
-            subtitles.append(image)
             let timeout = frame.timeout
-            showing = (image, timeout, timeout == nil && frame.endDisplayTime == DecodedSubtitleFrame.unknownEnd)
+            showing = (subtitles.count, timeout, timeout == nil && frame.endDisplayTime == DecodedSubtitleFrame.unknownEnd)
+            subtitles.append(image)
         }
 
         // The last caption has nothing after it to end it, so only its own timeout can.
         if let current = showing {
-            current.subtitle.endTimestamp = current.timeout
+            subtitles[current.position] = subtitles[current.position].ending(at: current.timeout)
         }
 
         return subtitles
@@ -100,7 +102,8 @@ enum SubtitleTimeline {
     /// OCR then reads the lines top to bottom as they are displayed, whatever order they were listed in.
     /// Each rect may bring its own palette, so the colors are merged into one. The bitmap is forced if any
     /// rect is.
-    static func composite(_ rects: [DecodedSubtitleFrame.Rect]) -> Subtitle {
+    static func composite(_ rects: [DecodedSubtitleFrame.Rect], index: Int = 0,
+                          startTimestamp: TimeInterval? = nil) -> Subtitle {
         let minX = rects.map(\.x).min()!
         let minY = rects.map(\.y).min()!
         let width = rects.map { $0.x + $0.width }.max()! - minX
@@ -127,11 +130,9 @@ enum SubtitleTimeline {
             }
         }
 
-        let subtitle = Subtitle(index: 0, imageXOffset: minX, imageYOffset: minY, imageWidth: width,
-                                imageHeight: height, imageData: pixels, imagePalette: palette.colors,
-                                numberOfColors: palette.colors.count / 4)
-        subtitle.isForced = rects.contains(where: \.isForced)
-        return subtitle
+        return Subtitle(index: index, startTimestamp: startTimestamp, imageXOffset: minX, imageYOffset: minY,
+                        imageWidth: width, imageHeight: height, imageData: pixels, imagePalette: palette.colors,
+                        numberOfColors: palette.colors.count / 4, isForced: rects.contains(where: \.isForced))
     }
 }
 

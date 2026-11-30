@@ -675,9 +675,8 @@ func lastCaptionBeforeTrailingBytesHasNoEnd(trailing: Int) throws {
 }
 
 @Test func lastCaptionWithoutClearGetsDefaultDurationInSRT() throws {
-    let subtitles = try parse(unclearedStream)
-    subtitles[0].text = "One"
-    subtitles[1].text = "Two"
+    let parsed = try parse(unclearedStream)
+    let subtitles = zip(parsed, ["One", "Two"]).map { $0.recognized(as: $1) }
     let url = URL.temporaryDirectory.appendingPathComponent("macSubtitleOCRTests-\(UUID().uuidString).srt")
     defer { try? FileManager.default.removeItem(at: url) }
     try SRT(subtitles: subtitles).write(toFileAt: url)

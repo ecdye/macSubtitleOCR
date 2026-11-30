@@ -104,15 +104,15 @@ struct PGS {
             let endTimestamp = nextPresentationTimestamp(in: buffer, from: offset)
 
             // Streams send the caption on screen again, typically as an acquisition point, so that a
-            // player starting there can show it. The screen does not change, so the caption goes on.
+            // player starting there can show it. The screen does not change, so the caption goes on. The
+            // caption on screen is always the last subtitle.
             var image: DecodedSubtitleImage?
             if let showing, PGS.showsSameImage(subtitle, as: showing, &image, showingImage: &showingImage) {
-                showing.endTimestamp = endTimestamp
+                subtitles[subtitles.count - 1] = showing.ending(at: endTimestamp)
                 continue
             }
 
-            subtitle.endTimestamp = endTimestamp
-            subtitles.append(subtitle)
+            subtitles.append(subtitle.ending(at: endTimestamp))
             showing = subtitle
             showingImage = image
         }
@@ -315,16 +315,15 @@ struct PGS {
                 // Laid out as `SubtitleTimeline.composite` draws the objects when the image is decoded.
                 let minX = objects.map(\.x).min()!
                 let minY = objects.map(\.y).min()!
-                let subtitle = Subtitle(
+                return Subtitle(
                     index: subtitles.count + 1,
                     startTimestamp: startTimestamp,
                     imageXOffset: minX,
                     imageYOffset: minY,
                     imageWidth: objects.map { $0.x + $0.width }.max()! - minX,
                     imageHeight: objects.map { $0.y + $0.height }.max()! - minY,
+                    isForced: objects.contains(where: \.isForced),
                     encodedImage: PGSImage(objects: objects, palette: pds.palette, composited: true))
-                subtitle.isForced = objects.contains(where: \.isForced)
-                return subtitle
             }
         }
 
@@ -335,7 +334,7 @@ struct PGS {
             area = visible
         }
         let object = PGSImage.Object(ods: ods, x: position.x, y: position.y, crop: area, isForced: position.isForced)
-        let subtitle = Subtitle(
+        return Subtitle(
             index: subtitles.count + 1,
             startTimestamp: startTimestamp,
             imageXOffset: position.x,
@@ -344,9 +343,8 @@ struct PGS {
             imageHeight: object.height,
             imagePalette: pds.palette,
             numberOfColors: 256,
+            isForced: position.isForced,
             encodedImage: PGSImage(objects: [object], palette: pds.palette, composited: false))
-        subtitle.isForced = position.isForced
-        return subtitle
     }
 
     /// The part of an object a composition's crop rectangle shows, clamped to the object, or nil with a

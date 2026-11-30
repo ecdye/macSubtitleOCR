@@ -51,13 +51,10 @@ func vobSubBenchmark() throws {
                 subtitle.imageYOffset,
                 subtitle.imageWidth,
                 subtitle.imageHeight,
-                subtitle.evenOffset,
-                subtitle.oddOffset,
                 subtitle.numberOfColors
             ])
             add([subtitle.startTimestamp, subtitle.endTimestamp])
             add(subtitle.imagePalette as Any)
-            add(subtitle.imageAlpha as Any)
             hasher.update(data: subtitle.imageData ?? Data())
         }
     }

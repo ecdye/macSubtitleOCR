@@ -22,9 +22,25 @@ struct VobSubParser {
         var alpha = [UInt8](repeating: 0, count: 4)
     }
 
+    /// What the subpicture's packets and control sequences say about it, as they are read.
+    private struct Subpicture {
+        var startTimestamp: TimeInterval
+        var endTimestamp: TimeInterval?
+        var isForced = false
+        var area: (x: Int, y: Int, width: Int, height: Int)?
+        /// The RLE data offsets of the first line of each field: the even lines and the odd ones.
+        var offsets: (even: Int, odd: Int)?
+        /// The stream's colors at the end of the control sequence the image is taken from, when one control
+        /// sequence describes the whole image.
+        var imageColors: Colors?
+    }
+
     // MARK: - Properties
 
-    let subtitle: Subtitle
+    private let index: Int
+    private var subpicture: Subpicture
+    /// The subpicture's bitmap, still encoded, with the palette its colors resolve to.
+    private var image: VobSubImage?
     /// The stream's colors after this subpicture, for the next one to start from.
     private(set) var colors: Colors
     /// The idx palette's 16 RGB colors, or nil when the idx has no palette.
@@ -49,15 +65,30 @@ struct VobSubParser {
     init(index: Int, buffer: UnsafeRawBufferPointer, timestamp: TimeInterval, offset: UInt64,
          nextOffset: UInt64, idxPalette: [UInt8]?, substream: Int? = nil, delay: TimeInterval = 0,
          colors: Colors = Colors()) throws {
-        subtitle = Subtitle(index: index, startTimestamp: timestamp, numberOfColors: 16)
+        self.index = index
+        subpicture = Subpicture(startTimestamp: timestamp)
         masterPalette = idxPalette
         self.substream = substream
         self.delay = delay
         self.colors = colors
         try readSubFrame(buffer: buffer, offset: offset, nextOffset: nextOffset)
         let image = try checkImage()
-        decodePalette(image)
-        subtitle.encodedImage = VobSubImage(rle: image.rle, palette: subtitle.imagePalette ?? [])
+        self.image = VobSubImage(rle: image.rle, palette: decodePalette(image))
+    }
+
+    /// The subtitle the subpicture decodes to.
+    var subtitle: Subtitle {
+        Subtitle(index: index,
+                 startTimestamp: subpicture.startTimestamp,
+                 endTimestamp: subpicture.endTimestamp,
+                 imageXOffset: subpicture.area?.x,
+                 imageYOffset: subpicture.area?.y,
+                 imageWidth: subpicture.area?.width,
+                 imageHeight: subpicture.area?.height,
+                 imagePalette: image?.palette,
+                 numberOfColors: 16,
+                 isForced: subpicture.isForced,
+                 encodedImage: image)
     }
 
     // MARK: - Methods
@@ -159,7 +190,7 @@ struct VobSubParser {
                 presentationTimestamp += UInt64(pts[2] & 0xFE) << 14
                 presentationTimestamp += UInt64(pts[1]) << 22
                 presentationTimestamp += UInt64(pts[0] & 0x0E) << 29
-                subtitle.startTimestamp = TimeInterval(presentationTimestamp) / 90000 + delay
+                subpicture.startTimestamp = TimeInterval(presentationTimestamp) / 90000 + delay
             }
             offset += ptsDataLength
 
@@ -257,13 +288,13 @@ struct VobSubParser {
     /// offset of the first sequence within the subpicture. The start and stop display commands
     /// usually sit in different sequences, so reading only the first loses the end time.
     private mutating func parseControlSequences(_ header: Data, offset controlStart: Int) {
-        let presented = subtitle.startTimestamp!
+        let presented = subpicture.startTimestamp
         var sequence = controlStart
         while true {
             let local = sequence - controlStart
             guard local >= 0, let date = header.getUInt16BE(at: local),
                   let next = header.getUInt16BE(at: local + 2) else {
-                Diagnostics.report("Control sequence for subtitle \(subtitle.index) lies outside its header, "
+                Diagnostics.report("Control sequence for subtitle \(index) lies outside its header, "
                     + "errors may occur")
                 return
             }
@@ -277,7 +308,7 @@ struct VobSubParser {
                 return
             }
             if nextSequence < sequence {
-                Diagnostics.report("Invalid control sequence offset for subtitle \(subtitle.index), errors may occur")
+                Diagnostics.report("Invalid control sequence offset for subtitle \(index), errors may occur")
                 return
             }
             sequence = nextSequence
@@ -310,17 +341,17 @@ struct VobSubParser {
             index += 1
             let operands = [0x03: 2, 0x04: 2, 0x05: 6, 0x06: 4][command] ?? 0
             guard index + operands <= header.count else {
-                Diagnostics.report("Control command \(command) for subtitle \(subtitle.index) is truncated, "
+                Diagnostics.report("Control command \(command) for subtitle \(self.index) is truncated, "
                     + "errors may occur")
                 return image
             }
             switch command {
             case 0x00:
-                subtitle.isForced = true // Forced display: shown whatever the player's subtitle setting.
+                subpicture.isForced = true // Forced display: shown whatever the player's subtitle setting.
             case 0x01:
-                subtitle.startTimestamp = time
+                subpicture.startTimestamp = time
             case 0x02:
-                subtitle.endTimestamp = openEnded ? nil : time
+                subpicture.endTimestamp = openEnded ? nil : time
             case 0x03, 0x04:
                 let values = [header[index + 1] & 0x0F, header[index + 1] >> 4, header[index] & 0x0F, header[index] >> 4]
                 if command == 0x03 {
@@ -358,25 +389,16 @@ struct VobSubParser {
     /// last command left them, so that the subpicture still has an image to read.
     private mutating func setImage(_ image: SequenceImage) {
         if let area = image.area, let offsets = image.offsets, area.width > 0, area.height > 1 {
-            subtitle.imageXOffset = area.x
-            subtitle.imageYOffset = area.y
-            subtitle.imageWidth = area.width
-            subtitle.imageHeight = area.height
-            subtitle.evenOffset = offsets.even
-            subtitle.oddOffset = offsets.odd
-            subtitle.imagePalette = colors.colormap
-            subtitle.imageAlpha = colors.alpha
+            subpicture.area = area
+            subpicture.offsets = offsets
+            subpicture.imageColors = colors
             return
         }
-        if let area = image.area, subtitle.imageXOffset == nil, subtitle.imageYOffset == nil {
-            subtitle.imageXOffset = area.x
-            subtitle.imageYOffset = area.y
-            subtitle.imageWidth = area.width
-            subtitle.imageHeight = area.height
+        if let area = image.area, subpicture.area == nil {
+            subpicture.area = area
         }
-        if let offsets = image.offsets, subtitle.evenOffset == nil, subtitle.oddOffset == nil {
-            subtitle.evenOffset = offsets.even
-            subtitle.oddOffset = offsets.odd
+        if let offsets = image.offsets, subpicture.offsets == nil {
+            subpicture.offsets = offsets
         }
     }
 
@@ -388,13 +410,12 @@ struct VobSubParser {
     /// With an idx palette each color is the entry its index selects, as in FFmpeg; an entry past
     /// the end of a short palette is black. Without one the colors are the grays `layeredGrays`
     /// picks for OCR from `image`.
-    private func decodePalette(_ image: (rle: RLEData, decoded: Data?)) {
-        let colormap = subtitle.imagePalette ?? colors.colormap
-        let alpha = subtitle.imageAlpha ?? colors.alpha
-        subtitle.imageAlpha = alpha
+    private func decodePalette(_ image: (rle: RLEData, decoded: Data?)) -> [UInt8] {
+        let colormap = subpicture.imageColors?.colormap ?? colors.colormap
+        let alpha = subpicture.imageColors?.alpha ?? colors.alpha
 
         let grays = masterPalette == nil
-            ? Self.layeredGrays(image: image.decoded ?? Data(), width: subtitle.imageWidth ?? 0, alpha: alpha)
+            ? Self.layeredGrays(image: image.decoded ?? Data(), width: subpicture.area?.width ?? 0, alpha: alpha)
             : nil
         var palette = [UInt8](repeating: 0, count: 4 * 4)
         for i in 0 ..< 4 {
@@ -413,7 +434,7 @@ struct VobSubParser {
             palette[4 * i + 3] = alpha[i] * 0x11
         }
 
-        subtitle.imagePalette = palette
+        return palette
     }
 
     /// The gray to draw each of the four colors in when the idx has no palette, from how they are
@@ -482,10 +503,10 @@ struct VobSubParser {
     private func checkImage() throws -> (rle: RLEData, decoded: Data?) {
         let rleData = RLEData(
             data: rle,
-            width: subtitle.imageWidth ?? 0,
-            height: subtitle.imageHeight ?? 0,
-            evenOffset: subtitle.evenOffset ?? 0,
-            oddOffset: subtitle.oddOffset ?? 0)
+            width: subpicture.area?.width ?? 0,
+            height: subpicture.area?.height ?? 0,
+            evenOffset: subpicture.offsets?.even ?? 0,
+            oddOffset: subpicture.offsets?.odd ?? 0)
         if masterPalette == nil {
             return try (rleData, rleData.decodeVobSub())
         }
