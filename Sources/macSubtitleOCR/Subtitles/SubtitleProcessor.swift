@@ -236,12 +236,10 @@ struct SubtitleProcessor {
         }
 
         let (subtitleText, subtitleLines) = await recognizer(subImage)
-        let correctedText: String
-        if Self.correctsEnglishI(for: language), !disableICorrection {
-            let pattern = #"\bl\b"# // Replace l with I when it's a single character
-            correctedText = subtitleText.replacingOccurrences(of: pattern, with: "I", options: .regularExpression)
+        let correctedText = if Self.correctsEnglishI(for: language), !disableICorrection {
+            Self.correctingEnglishI(in: subtitleText)
         } else {
-            correctedText = subtitleText
+            subtitleText
         }
 
         let jsonOut = SubtitleJSONResult(index: subIndex, lines: subtitleLines, text: correctedText)
@@ -383,6 +381,17 @@ struct SubtitleProcessor {
         guard let first = languages.split(separator: ",").first else { return false }
         let code = first.trimmingCharacters(in: .whitespaces)
         return Locale.Language(identifier: Locale.canonicalLanguageIdentifier(from: code)).languageCode == .english
+    }
+
+    /// A lone `l`, compiled once rather than for every subtitle.
+    ///
+    /// This is the engine `replacingOccurrences(of:with:options: .regularExpression)` uses, so word
+    /// boundaries are ICU's; Swift's `Regex` draws them differently.
+    private static let loneL = try! NSRegularExpression(pattern: #"\bl\b"#)
+
+    /// `text` with every lone `l` read as `I`.
+    static func correctingEnglishI(in text: String) -> String {
+        loneL.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "I")
     }
 
     /// True when every requested language is written in the Latin script.
