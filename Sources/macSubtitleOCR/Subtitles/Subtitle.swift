@@ -149,6 +149,8 @@ struct SubtitleImageSource {
     /// usually carry an outline, and forcing every visible pixel to one value fattens the strokes until
     /// counters close up and OCR misreads them. Transparent entries, and indices with no palette entry
     /// at all, become opaque white so the glyphs sit on a plain background.
+    ///
+    /// `invert` is the `--invert` option, which turns inversion off: the colors are inverted when it is false.
     private func pixelTable(_ invert: Bool) -> (colors: [UInt32], visible: [Bool]) {
         var colors = [UInt32](repeating: UInt32.max, count: 256)
         var visible = [Bool](repeating: false, count: 256)
