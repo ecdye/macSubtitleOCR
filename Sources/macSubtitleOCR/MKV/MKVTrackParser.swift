@@ -40,7 +40,7 @@ class MKVTrackParser: MKVFileHandler {
         // Go through the tracks by number, as dictionary order changes from run to run.
         for (trackNumber, data) in trackData.sorted(by: { $0.key < $1.key }) {
             if data.isEmpty {
-                print("Found empty track data for track \(trackNumber), skipping track!")
+                Diagnostics.report("Found empty track data for track \(trackNumber), skipping track!")
                 continue
             }
             tracks.append(MKVTrack(

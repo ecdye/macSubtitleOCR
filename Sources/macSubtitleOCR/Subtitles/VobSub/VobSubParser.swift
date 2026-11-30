@@ -88,7 +88,7 @@ struct VobSubParser {
                 guard firstPacketFound else {
                     throw macSubtitleOCRError.invalidVobSubSubpicture("No VobSub PS packet at offset \(offset)")
                 }
-                print("No VobSub PS packet at offset \(offset), trying to decode anyway")
+                Diagnostics.report("No VobSub PS packet at offset \(offset), trying to decode anyway")
                 break
             }
             offset += 4
@@ -111,7 +111,7 @@ struct VobSubParser {
                 guard firstPacketFound else {
                     throw macSubtitleOCRError.invalidVobSubSubpicture("No VobSub PES packet at offset \(offset)")
                 }
-                print("No VobSub PES packet at offset \(offset), trying to decode anyway")
+                Diagnostics.report("No VobSub PES packet at offset \(offset), trying to decode anyway")
                 break
             }
             offset += 4
@@ -216,7 +216,8 @@ struct VobSubParser {
         } while offset < nextOffset && controlHeaderCopied < controlSize!
 
         if controlHeaderCopied < controlSize! {
-            print("Failed to read control header completely, \(controlHeaderCopied)/\(controlSize!), errors may occur")
+            Diagnostics.report("Failed to read control header completely, \(controlHeaderCopied)/\(controlSize!), "
+                + "errors may occur")
             for _ in controlHeaderCopied ..< controlSize! {
                 controlHeader.append(0xFF)
             }
@@ -262,7 +263,8 @@ struct VobSubParser {
             let local = sequence - controlStart
             guard local >= 0, let date = header.getUInt16BE(at: local),
                   let next = header.getUInt16BE(at: local + 2) else {
-                print("Control sequence for subtitle \(subtitle.index) lies outside its header, errors may occur")
+                Diagnostics.report("Control sequence for subtitle \(subtitle.index) lies outside its header, "
+                    + "errors may occur")
                 return
             }
             // A delay counts in units of 1024/90000 s from the presentation timestamp. ffmpeg
@@ -275,7 +277,7 @@ struct VobSubParser {
                 return
             }
             if nextSequence < sequence {
-                print("Invalid control sequence offset for subtitle \(subtitle.index), errors may occur")
+                Diagnostics.report("Invalid control sequence offset for subtitle \(subtitle.index), errors may occur")
                 return
             }
             sequence = nextSequence
@@ -308,7 +310,8 @@ struct VobSubParser {
             index += 1
             let operands = [0x03: 2, 0x04: 2, 0x05: 6, 0x06: 4][command] ?? 0
             guard index + operands <= header.count else {
-                print("Control command \(command) for subtitle \(subtitle.index) is truncated, errors may occur")
+                Diagnostics.report("Control command \(command) for subtitle \(subtitle.index) is truncated, "
+                    + "errors may occur")
                 return image
             }
             switch command {
