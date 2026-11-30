@@ -18,8 +18,8 @@ import Testing
 // track's language out of the recognition languages.
 
 @Test func trackLanguageIsAddedToTheRequestedOnes() {
-    #expect(macSubtitleOCR.recognitionLanguages("en", adding: "fre") == "en,fr-FR")
-    #expect(macSubtitleOCR.recognitionLanguages("en,de", adding: "pt-BR") == "en,de,pt-BR")
+    #expect(macSubtitleOCR.recognitionLanguages("en", adding: "fre") == "fr-FR,en")
+    #expect(macSubtitleOCR.recognitionLanguages("en,de", adding: "pt-BR") == "pt-BR,en,de")
 }
 
 /// `und` says the language is not known. FFmpeg drops it from a stream's tags, and Vision cannot use it.
@@ -81,7 +81,7 @@ func ffmpegNumbersTracksAsTheInternalDecoderDoes(path: String) throws {
     #expect(ffmpeg.tracks.map(\.number) == [2, 3])
     #expect(ffmpeg.tracks.map(\.language) == ["fre", "und"])
     #expect(try ffmpegTracks(of: mkv) == internalTracks(of: mkv))
-    #expect(try internalTracks(of: mkv) == [2: "en,fr-FR", 3: "en"])
+    #expect(try internalTracks(of: mkv) == [2: "fr-FR,en", 3: "en"])
 }
 
 private let mkvmerge = ["/opt/homebrew/bin/mkvmerge", "/usr/local/bin/mkvmerge"].first {
@@ -106,7 +106,7 @@ func ffmpegTakesTheMatroskaLanguageAsTheInternalDecoderDoes() throws {
 
     #expect(try FFmpeg(mkv).tracks.map(\.language) == ["pt-BR", "und"])
     #expect(try ffmpegTracks(of: mkv) == internalTracks(of: mkv))
-    #expect(try internalTracks(of: mkv) == [1: "en,pt-BR", 2: "en"])
+    #expect(try internalTracks(of: mkv) == [1: "pt-BR,en", 2: "en"])
 }
 
 /// Streams the container does not number, or numbers alike, are numbered by stream index.

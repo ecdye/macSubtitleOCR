@@ -68,25 +68,25 @@ func trackLanguageVisionDoesNotRecognizeIsLeftOut(tag: String) {
 
 @Test func trackLanguageIsAddedAsVisionNamesIt() {
     let supported = visionLanguages
-    #expect(macSubtitleOCR.recognitionLanguages("en", adding: "ger", supported: supported) == "en,de-DE")
-    #expect(macSubtitleOCR.recognitionLanguages("fr", adding: "chi", supported: supported) == "fr,zh-Hans")
+    #expect(macSubtitleOCR.recognitionLanguages("en", adding: "ger", supported: supported) == "de-DE,en")
+    #expect(macSubtitleOCR.recognitionLanguages("fr", adding: "chi", supported: supported) == "zh-Hans,fr")
     #expect(macSubtitleOCR.recognitionLanguages("en", adding: "xyz", supported: supported) == "en")
 }
 
-/// What `-l` asked for is passed on as it was, and a track in a language it already holds adds nothing.
+/// A track in a language `-l` already holds adds nothing; that language is moved to the front instead.
 @Test(arguments: ["eng", "en", "en-US", "en-GB"])
 func requestedLanguageIsNotRepeated(track: String) {
     let supported = visionLanguages
     #expect(macSubtitleOCR.recognitionLanguages("en", adding: track, supported: supported) == "en")
-    #expect(macSubtitleOCR.recognitionLanguages("fr,en-US", adding: track, supported: supported) == "fr,en-US")
-    #expect(macSubtitleOCR.recognitionLanguages("de,fra", adding: "fre", supported: supported) == "de,fra")
+    #expect(macSubtitleOCR.recognitionLanguages("fr,en-US", adding: track, supported: supported) == "en-US,fr")
+    #expect(macSubtitleOCR.recognitionLanguages("de,fra", adding: "fre", supported: supported) == "fra,de")
 }
 
 /// Simplified and Traditional Chinese are recognized apart, so one does not stand in for the other.
 @Test func chineseScriptsAreKeptApart() {
     let supported = visionLanguages
     #expect(macSubtitleOCR.recognitionLanguages("zh-Hant", adding: "chi", supported: supported)
-        == "zh-Hant,zh-Hans")
+        == "zh-Hans,zh-Hant")
     #expect(macSubtitleOCR.recognitionLanguages("zh-Hans", adding: "zho", supported: supported) == "zh-Hans")
 }
 
@@ -181,10 +181,11 @@ func noRecognizableRequestedLanguageFallsBackToEnglish(option: String) {
     let requested = RecognitionLanguage.requested("eng,fre", supported: visionLanguages).identifiers
         .joined(separator: ",")
     #expect(requested == "en-US,fr-FR")
-    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "fra", supported: visionLanguages) == requested)
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "fra", supported: visionLanguages)
+        == "fr-FR,en-US")
     #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "en", supported: visionLanguages) == requested)
     #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "jpn", supported: visionLanguages)
-        == "en-US,fr-FR,ja-JP")
+        == "ja-JP,en-US,fr-FR")
     #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "jpn", supported: fastVisionLanguages)
         == requested)
 }
@@ -207,4 +208,30 @@ func noRecognizableRequestedLanguageFallsBackToEnglish(option: String) {
     #expect(Set(RecognitionLanguage.supportedFast).isSubset(of: RecognitionLanguage.supported))
     #expect(RecognitionLanguage.supported(fastMode: true) == RecognitionLanguage.supportedFast)
     #expect(RecognitionLanguage.supported(fastMode: false) == RecognitionLanguage.supported)
+}
+
+// Issue #82: the track's language came after the default `-l en`, so a French track was recognized
+// English first, and the English "I" correction, gated on the whole list containing "en", turned a
+// French or Italian `l'` into `I'`.
+
+/// The track's language leads the list, ahead of the `-l` default, as Vision gives the first priority.
+@Test func trackLanguageComesFirst() {
+    let requested = RecognitionLanguage.requested("en", supported: visionLanguages).identifiers
+        .joined(separator: ",")
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "fre", supported: visionLanguages)
+        == "fr-FR,en-US")
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "ger", supported: visionLanguages)
+        == "de-DE,en-US")
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: "eng", supported: visionLanguages) == "en-US")
+    #expect(macSubtitleOCR.recognitionLanguages(requested, adding: nil, supported: visionLanguages) == "en-US")
+}
+
+/// The "I" correction follows the first language only, told by its language subtag.
+@Test(arguments: [
+    ("en-US", true), ("en", true), ("eng", true), ("en-US,fr-FR", true),
+    ("fr-FR,en-US", false), ("it-IT,en-US", false), ("de-DE,en-US", false), ("ja-JP,en-US", false),
+    ("ben", false), ("enm", false), ("", false)
+])
+func iCorrectionFollowsFirstLanguage(languages: String, corrects: Bool) {
+    #expect(SubtitleProcessor.correctsEnglishI(for: languages) == corrects)
 }

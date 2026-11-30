@@ -46,7 +46,8 @@ Each is passed to Vision as the identifier Vision uses for that language, so `en
 A language Vision cannot recognize on this Mac is left out with a warning; if none is left, English is used.
 Fast mode (`--fast-mode`) recognizes only English, French, Italian, German, Spanish and Portuguese, so other languages are left out with a warning there too.
 
-A track's language, when the file gives one, is added to the OCR languages from `--languages` in the same way.
+A track's language, when the file gives one, is mapped in the same way and put ahead of the languages from `--languages`, since Vision gives the first language priority; an MKV track with no language is English.
+The correction of a lone `l` to `I` is made only when that first language is English.
 
 ### Forced Subtitles
 

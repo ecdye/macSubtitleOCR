@@ -210,12 +210,17 @@ struct macSubtitleOCR: AsyncParsableCommand {
                                          supported: RecognitionLanguage.supported(fastMode: fastMode))
     }
 
-    /// `requested` plus `trackLanguage`, written as Vision names it.
+    /// `trackLanguage`, written as Vision names it, followed by `requested`.
+    ///
+    /// The track's language comes first because Vision gives the first language priority, and a track
+    /// tagged with its language is better evidence of what its text is written in than `-l`, whose default
+    /// is English for every track. If `requested` already holds the track's language, as `en` does `eng`,
+    /// that entry is moved to the front rather than repeated.
     ///
     /// The track's language is left out if it has none, if it is `und`, which says it is not known (FFmpeg
-    /// leaves `und` out of a stream's tags, so dropping it keeps both decoders' languages alike), if Vision
-    /// does not recognize it, or if `requested` already holds it, as `en` does `eng`. `requested` is passed
-    /// on as it is; the CLI gives it the `-l` languages already mapped by `requestedLanguages(_:fastMode:)`.
+    /// leaves `und` out of a stream's tags, so dropping it keeps both decoders' languages alike), or if
+    /// Vision does not recognize it. `requested` is otherwise passed on as it is; the CLI gives it the `-l`
+    /// languages already mapped by `requestedLanguages(_:fastMode:)`.
     static func recognitionLanguages(_ requested: String, adding trackLanguage: String?,
                                      supported: [String] = RecognitionLanguage.supported) -> String {
         guard let trackLanguage, !trackLanguage.isEmpty else { return requested }
@@ -223,10 +228,15 @@ struct macSubtitleOCR: AsyncParsableCommand {
             logger.debug("Leaving out track language \(trackLanguage): Vision does not recognize it")
             return requested
         }
-        let alreadyRequested = requested.split(separator: ",").contains {
-            RecognitionLanguage.identifier(for: String($0), supported: supported) == identifier
+        var languages = requested.split(separator: ",").map(String.init)
+        if let index = languages.firstIndex(where: {
+            RecognitionLanguage.identifier(for: $0, supported: supported) == identifier
+        }) {
+            languages.insert(languages.remove(at: index), at: 0)
+        } else {
+            languages.insert(identifier, at: 0)
         }
-        return alreadyRequested ? requested : "\(requested),\(identifier)"
+        return languages.joined(separator: ",")
     }
 
     /// Decodes, recognizes and writes one track, adding its number to `failedTracks` if any step fails.
