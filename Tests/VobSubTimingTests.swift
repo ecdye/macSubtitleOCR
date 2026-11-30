@@ -6,6 +6,7 @@
 // Copyright © 2026-2026 Tim Jenness. All rights reserved.
 //
 
+import ArgumentParser
 import Foundation
 @testable import macSubtitleOCR
 import Testing

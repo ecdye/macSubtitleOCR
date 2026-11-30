@@ -6,12 +6,13 @@
 // Copyright © 2026-2026 Ethan Dye. All rights reserved.
 //
 
-#if FFMPEG
-import CFFmpeg
-#endif
+import ArgumentParser
 import Foundation
 @testable import macSubtitleOCR
 import Testing
+#if FFMPEG
+import CFFmpeg
+#endif
 
 // Issue #96: the FFmpeg decoder numbered tracks by stream index where the internal one uses the MKV track
 // number, so the same file gave track_3.srt with one and track_2.srt with the other, and it left the

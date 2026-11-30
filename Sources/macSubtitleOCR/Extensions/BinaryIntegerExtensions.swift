@@ -6,9 +6,11 @@
 // Copyright © 2024-2026 Ethan Dye. All rights reserved.
 //
 
+import Foundation
+
 extension BinaryInteger {
     /// Returns a formatted hexadecimal string with `0x` prefix.
     func hex() -> String {
-        String(format: "0x%0X", self as! CVarArg)
+        String(format: "0x%0X", self as! any CVarArg)
     }
 }

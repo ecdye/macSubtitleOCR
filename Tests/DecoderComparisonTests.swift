@@ -7,6 +7,7 @@
 //
 
 #if FFMPEG
+import ArgumentParser
 import CryptoKit
 import Foundation
 @testable import macSubtitleOCR

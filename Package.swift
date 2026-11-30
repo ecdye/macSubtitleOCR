@@ -5,16 +5,10 @@ import PackageDescription
 
 let hasFFmpeg = ProcessInfo.processInfo.environment["USE_FFMPEG"] == "1"
 
-#if arch(arm64)
-let includePath = "-I/opt/homebrew/include"
-let libPath = "-L/opt/homebrew/lib"
-#else
-let includePath = "-I/usr/local/include"
-let libPath = "-L/usr/local/lib"
-#endif
-let cSettings: [CSetting] = (hasFFmpeg ? [CSetting.unsafeFlags([includePath])] : [CSetting.unsafeFlags([])])
-let linkerSettings: [LinkerSetting] = (hasFFmpeg ? [LinkerSetting.unsafeFlags([libPath])] : [LinkerSetting.unsafeFlags([])])
-let swiftSettings: [SwiftSetting] = hasFFmpeg ? [.define("FFMPEG")] : []
+let swiftSettings: [SwiftSetting] = [
+    .enableUpcomingFeature("MemberImportVisibility"),
+    .enableUpcomingFeature("ExistentialAny")
+] + (hasFFmpeg ? [.define("FFMPEG")] : [])
 
 // Swift Build in Swift 6.4 registers the Command Line Tools as two toolchains and picks one at random on each
 // build. One of them leaves the swift-testing macro plugin directory off the test target, so those builds fail
@@ -38,7 +32,7 @@ let testSwiftSettings = swiftSettings
 let package = Package(
     name: "macSubtitleOCR",
     platforms: [
-        .macOS("14.0")
+        .macOS(.v14)
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.7.1")
@@ -49,9 +43,7 @@ let package = Package(
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser")
             ] + (hasFFmpeg ? ["CFFmpeg"] : []),
-            cSettings: cSettings,
-            swiftSettings: swiftSettings,
-            linkerSettings: linkerSettings),
+            swiftSettings: swiftSettings),
         .testTarget(
             name: "macSubtitleOCRTests",
             dependencies: [
@@ -61,9 +53,7 @@ let package = Package(
             resources: [
                 .process("Resources")
             ],
-            cSettings: cSettings,
-            swiftSettings: testSwiftSettings,
-            linkerSettings: linkerSettings)
+            swiftSettings: testSwiftSettings)
     ] + (hasFFmpeg ? [
         .systemLibrary(
             name: "CFFmpeg",

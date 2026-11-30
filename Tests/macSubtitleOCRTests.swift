@@ -6,6 +6,7 @@
 // Copyright © 2024-2026 Ethan Dye. All rights reserved.
 //
 
+import ArgumentParser
 import CoreGraphics
 import CoreText
 import Foundation
