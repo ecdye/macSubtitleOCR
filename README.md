@@ -64,7 +64,7 @@ With `--json`, each forced subtitle's entry has `"forced": true`; other entries 
 ## Building the Project
 
 > [!IMPORTANT]
-> macSubtitleOCR requires Swift 6 support to compile
+> macSubtitleOCR requires Swift 6.2 or later (Xcode 26 or later) to compile
 
 To make and install the project, follow the directions below:
 
