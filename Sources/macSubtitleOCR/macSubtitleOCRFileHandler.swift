@@ -25,12 +25,12 @@ struct macSubtitleOCRFileHandler {
         }
         let srtFilePath = outputDirectory.appendingPathComponent("track_\(result.trackNumber).srt")
         let srt = SRT(subtitles: result.srt.sorted { $0.index < $1.index })
-        srt.write(toFileAt: srtFilePath)
+        try srt.write(toFileAt: srtFilePath)
     }
 
     func saveJSONFile(for result: macSubtitleOCRResult) throws {
         let jsonResults = result.json.sorted { $0.index < $1.index }.map { jsonResult in
-            [
+            var image: [String: Any] = [
                 "image": jsonResult.index,
                 "lines": jsonResult.lines.map { line in
                     [
@@ -44,7 +44,12 @@ struct macSubtitleOCRFileHandler {
                     ] as [String: Any]
                 },
                 "text": jsonResult.text
-            ] as [String: Any]
+            ]
+            // Only forced subtitles are marked, so the JSON of a track with none is as it was.
+            if result.forcedIndices.contains(jsonResult.index) {
+                image["forced"] = true
+            }
+            return image
         }
 
         let jsonData = try JSONSerialization.data(withJSONObject: jsonResults, options: [.prettyPrinted, .sortedKeys])

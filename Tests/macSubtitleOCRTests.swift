@@ -39,7 +39,7 @@ func internalDecoder(path: String) async throws {
 /// Each case needs its own directory: track numbers come from the input, so `sintel.mks` writes
 /// track_1 and track_2 while the other inputs write track_0. Sharing one directory lets a case
 /// assert against output another case left behind.
-private func makeOutputDirectory() throws -> String {
+func makeOutputDirectory() throws -> String {
     let url = URL.temporaryDirectory.appendingPathComponent("macSubtitleOCRTests-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url.path
@@ -71,7 +71,7 @@ private func runTest(with options: [String]) async throws {
 
     // Run tests
     var runner = try macSubtitleOCR.parse(options)
-    await runner.run()
+    try await runner.run()
 
     let tracks = try FileManager.default.contentsOfDirectory(atPath: outputPath)
         .compactMap { name -> Int? in
@@ -128,7 +128,7 @@ private func pgsSegment(type: UInt8, payload: [UInt8]) -> [UInt8] {
     return segment + payload
 }
 
-/// An object claiming to be larger than the video it is composited onto must be rejected, because
+/// An object claiming to be larger than the video it is composited onto must be left out, because
 /// decoding it would reserve a buffer of `objectWidth * objectHeight`.
 @Test func oversizedObjectIsRejected() throws {
     // Presentation composition segment declaring a 1920x1080 video.
@@ -142,12 +142,9 @@ private func pgsSegment(type: UInt8, payload: [UInt8]) -> [UInt8] {
 
     let stream = Data(presentation + palette + object + pgsSegment(type: 0x80, payload: []))
 
-    do {
-        _ = try stream.withUnsafeBytes { try PGS($0) }
-        Issue.record("Expected the oversized object to be rejected")
-    } catch macSubtitleOCRError.invalidODSDimensions {
-        // Expected: rejected on its dimensions, before anything is decoded for it.
-    }
+    // Left out on its dimensions, before anything is decoded for it, without aborting the stream.
+    let pgs = try stream.withUnsafeBytes { try PGS($0) }
+    #expect(pgs.subtitles.isEmpty)
 }
 
 /// A decoded subtitle frame paired with the text it should OCR to.
@@ -222,7 +219,7 @@ private struct OCRSamples: Decodable {
 @Test func alternatesAreOfferedPerLine() async throws {
     let outputPath = try makeOutputDirectory()
     var runner = try macSubtitleOCR.parse([TestFilePaths.sup.path, outputPath, "--json", "--max-threads", "2"])
-    await runner.run()
+    try await runner.run()
 
     let data = try Data(contentsOf: URL(fileURLWithPath: "\(outputPath)/track_0.json"))
     let images = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
@@ -240,52 +237,6 @@ private struct OCRSamples: Decodable {
         }
     }
     #expect(linesWithAlternates > 0)
-}
-
-/// Draws `text` as a subtitle frame: white glyphs on a black ground, stored the way a decoder hands
-/// one over, as a grayscale palette with the drawn pixels as indices into it.
-///
-/// The frames in `ocr-samples.json` are real subtitle glyphs because rendered ones are too clean to
-/// stand in for anti-aliasing. What the callers here provoke is a recognizer decision about the words
-/// or about the size of the frame rather than about the shapes, so drawing the text is enough.
-private func renderedSubtitle(_ text: String, index: Int, font fontName: String = "Helvetica",
-                              pointSize: CGFloat = 40, padding: Int = 4,
-                              transparent: Bool = false) throws -> Subtitle {
-    let font = CTFontCreateWithName(fontName as CFString, pointSize, nil)
-    let attributes: [NSAttributedString.Key: Any] = [
-        NSAttributedString.Key(kCTFontAttributeName as String): font,
-        NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
-    ]
-    let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
-    // With no padding the frame is cropped to the glyphs' outlines, as a subpicture is cropped to its ink.
-    let bounds = CTLineGetBoundsWithOptions(line, padding == 0 ? .useGlyphPathBounds : [])
-    let width = Int(bounds.width.rounded(.up)) + 2 * padding
-    let height = Int(bounds.height.rounded(.up)) + 2 * padding
-
-    let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                         bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
-                                         bitmapInfo: CGImageAlphaInfo.none.rawValue))
-    context.setFillColor(CGColor(gray: 0, alpha: 1))
-    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-    context.textPosition = CGPoint(x: CGFloat(padding) - bounds.minX, y: CGFloat(padding) - bounds.minY)
-    CTLineDraw(line, context)
-
-    let pixels = try #require(context.data)
-    // A gray level doubles as its own palette index. Opaque, the text sits on black; transparent, the
-    // level is the coverage of white text over nothing, as a DVD subpicture is drawn.
-    let palette: [UInt8] = (0 ..< 256).flatMap { level -> [UInt8] in
-        let gray = UInt8(level)
-        return transparent ? [255, 255, 255, gray] : [gray, gray, gray, 255]
-    }
-
-    return Subtitle(index: index,
-                    startTimestamp: 0,
-                    endTimestamp: 1,
-                    imageWidth: width,
-                    imageHeight: height,
-                    imageData: Data(bytes: pixels, count: width * height),
-                    imagePalette: palette,
-                    numberOfColors: 256)
 }
 
 /// Language correction can discard an observation outright rather than return a reading its language
@@ -346,7 +297,7 @@ func lineReadUpsideDownIsReadAsDrawn(forceOldAPI: Bool) async throws {
 @Test func lineBoxesAreMeasuredFromTheTop() async throws {
     let outputPath = try makeOutputDirectory()
     var runner = try macSubtitleOCR.parse([TestFilePaths.sup.path, outputPath, "--json", "--max-threads", "2"])
-    await runner.run()
+    try await runner.run()
 
     let data = try Data(contentsOf: URL(fileURLWithPath: "\(outputPath)/track_0.json"))
     let images = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])

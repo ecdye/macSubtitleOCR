@@ -24,8 +24,41 @@ However, you should be able to compile for `x86_64` on you own machine by follow
 
 ### Supported Formats
 
-- PGS (`.mkv`, `.sup`)
-- VobSub (`.mkv`, `.sub`, `.idx`)
+- PGS (`.mkv`, `.mks`, `.sup`)
+- VobSub (`.mkv`, `.mks`, `.sub`, `.idx`), with the `.sub` and `.idx` side by side
+- DVB subtitles (`.ts`, `.mkv`) and other bitmap formats FFmpeg can decode, with the FFmpeg decoder (`--ffmpeg-decoder`)
+
+The format is told by the file extension, in any case (`.SUP` reads the same as `.sup`).
+
+### Output Files
+
+Each subtitle track is written to `track_N.srt` (and `track_N.json` with `--json`) in the output directory, with either decoder:
+
+- `.mkv`, `.mks`: `N` is the Matroska track number, as `mkvinfo` shows it (`mkvmerge` and `mkvextract` count from 0 instead, so their track ID is `N - 1`)
+- `.sub`, `.idx`: `N` is the stream's `index:` in the `.idx`
+- `.sup`: `N` is 0
+- Other formats, read only by the FFmpeg decoder: `N` is the FFmpeg stream index
+
+### Languages
+
+`--languages` (`-l`, default `en`) takes a comma-separated list of languages, as ISO 639-1 (`en`), ISO 639-2 (`eng`, `fre` or `fra`) or BCP 47 (`en-US`, `zh-Hant`, `pt-BR`) codes.
+Each is passed to Vision as the identifier Vision uses for that language, so `en`, `eng` and `en-GB` all become `en-US`, and `zh` and `chi` become `zh-Hans`.
+A language Vision cannot recognize on this Mac is left out with a warning; if none is left, English is used.
+Fast mode (`--fast-mode`) recognizes only English, French, Italian, German, Spanish and Portuguese, so other languages are left out with a warning there too.
+
+A track's language, when the file gives one, is added to the OCR languages from `--languages` in the same way.
+
+### Forced Subtitles
+
+Forced subtitles are the ones a player shows even with subtitles turned off, such as translations of signs or of dialogue in another language.
+With `--forced-only`, only those are recognized, with either decoder, and a track with none writes no files.
+A subtitle is forced when:
+
+- PGS: an object of its display set has the forced flag. With `--forced-only`, a display set showing forced and other objects together is recognized with only its forced objects, and one showing none takes the caption before it off the screen, as FFmpeg's `forced_subs_only` shows them
+- VobSub: its subpicture has the forced display command
+- `.mkv`, `.mks`: its track has `FlagForced` set, which makes every subtitle of the track forced, whatever its own flags
+
+With `--json`, each forced subtitle's entry has `"forced": true`; other entries have no `forced` key.
 
 ## Building the Project
 

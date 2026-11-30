@@ -12,7 +12,12 @@ import Foundation
 struct Options: ParsableArguments {
     @Option(wrappedValue: "en", name: [.customShort("l"), .long],
             help: ArgumentHelp(
-                "Comma-separated list of languages for OCR (ISO 639-1 codes)",
+                "Comma-separated list of languages for OCR",
+                discussion: """
+                Accepts ISO 639-1 (en), ISO 639-2 (eng, fre, fra) and BCP 47 (en-US, zh-Hant, pt-BR) codes, \
+                each mapped to the identifier Vision uses for it (en becomes en-US). A language Vision \
+                cannot recognize, or cannot recognize in fast mode, is left out with a warning.
+                """,
                 valueName: "l"))
     var languages: String
 
@@ -38,8 +43,17 @@ struct Options: ParsableArguments {
     var ffmpegDecoder = false
     #endif
 
+    @Flag(help: "Only OCR forced subtitles, such as translations of signs or foreign dialogue")
+    var forcedOnly = false
+
     @Flag(help: "Disable correction of 'l' to 'I' in OCR results")
     var disableICorrection = false
+
+    func validate() throws {
+        guard maxThreads >= 1 else {
+            throw ValidationError("--max-threads must be at least 1")
+        }
+    }
 }
 
 struct ExperimentalOptions: ParsableArguments {
