@@ -9,6 +9,26 @@
 import CoreGraphics
 import Foundation
 
+/// A subtitle's bitmap as its stream encodes it, decoded only when its pixels are read.
+///
+/// Decoding waits for the OCR task that reads the subtitle, so a track's bitmaps are decoded in parallel
+/// and only those being read are held in memory, rather than every bitmap of the track from parsing to
+/// the end of OCR. Everything the decoder needs, such as the palette and objects in effect when the
+/// subtitle was shown, is captured when it is parsed, so decoding later draws exactly the pixels decoding
+/// then would have.
+protocol EncodedSubtitleImage: Sendable {
+    /// The bitmap's palette indices, one per pixel, with the palette they index, or nil if it cannot be
+    /// decoded.
+    func decode() -> DecodedSubtitleImage?
+}
+
+/// A subtitle bitmap's palette indices, one per pixel, and the RGBA palette they index.
+struct DecodedSubtitleImage: Equatable {
+    let indices: Data
+    let palette: [UInt8]
+    let numberOfColors: Int
+}
+
 /// Subtitle instances are no longer shared across OCR tasks; they are only moved
 /// between isolated contexts when collecting final results.
 final class Subtitle: @unchecked Sendable {
@@ -19,10 +39,7 @@ final class Subtitle: @unchecked Sendable {
     var imageYOffset: Int?
     var imageWidth: Int?
     var imageHeight: Int?
-    var imageData: Data?
-    var imagePalette: [UInt8]?
     var imageAlpha: [UInt8]?
-    var numberOfColors: Int?
     var endTimestamp: TimeInterval?
     var evenOffset: Int?
     var oddOffset: Int?
@@ -31,11 +48,36 @@ final class Subtitle: @unchecked Sendable {
     /// it shows is, a VobSub subpicture if it has the forced display command, and every subtitle of a
     /// Matroska track with FlagForced set.
     var isForced = false
+    /// The bitmap still encoded, when its pixels are decoded only as they are read. The image properties
+    /// set directly take precedence over it.
+    var encodedImage: (any EncodedSubtitleImage)?
+
+    private var storedImageData: Data?
+    private var storedImagePalette: [UInt8]?
+    private var storedNumberOfColors: Int?
+
+    /// The palette indices, one per pixel. A subtitle with an encoded image decodes it on each read.
+    var imageData: Data? {
+        get { storedImageData ?? encodedImage?.decode()?.indices }
+        set { storedImageData = newValue }
+    }
+
+    /// The RGBA palette the image indexes. A subtitle with an encoded image whose palette is not set
+    /// directly decodes it on each read.
+    var imagePalette: [UInt8]? {
+        get { storedImagePalette ?? encodedImage?.decode()?.palette }
+        set { storedImagePalette = newValue }
+    }
+
+    var numberOfColors: Int? {
+        get { storedNumberOfColors ?? encodedImage?.decode()?.numberOfColors }
+        set { storedNumberOfColors = newValue }
+    }
 
     init(index: Int, text: String? = nil, startTimestamp: TimeInterval? = nil, endTimestamp: TimeInterval? = nil,
          imageXOffset: Int? = nil, imageYOffset: Int? = nil, imageWidth: Int? = nil, imageHeight: Int? = nil,
          imageData: Data? = nil, imagePalette: [UInt8]? = nil, imageAlpha: [UInt8]? = nil, numberOfColors: Int? = nil,
-         evenOffset: Int? = nil, oddOffset: Int? = nil) {
+         evenOffset: Int? = nil, oddOffset: Int? = nil, encodedImage: (any EncodedSubtitleImage)? = nil) {
         self.index = index
         self.text = text
         self.startTimestamp = startTimestamp
@@ -44,28 +86,39 @@ final class Subtitle: @unchecked Sendable {
         self.imageYOffset = imageYOffset
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
-        self.imageData = imageData
-        self.imagePalette = imagePalette
+        storedImageData = imageData
+        storedImagePalette = imagePalette
         self.imageAlpha = imageAlpha
-        self.numberOfColors = numberOfColors
+        storedNumberOfColors = numberOfColors
         self.evenOffset = evenOffset
         self.oddOffset = oddOffset
+        self.encodedImage = encodedImage
     }
 
     // MARK: - Functions
 
+    /// The image's palette indices and palette, decoding an encoded image once for all of them, or nil if
+    /// any of them is missing.
+    func decodedImage() -> DecodedSubtitleImage? {
+        let decoded = storedImageData != nil && storedImagePalette != nil && storedNumberOfColors != nil
+            ? nil
+            : encodedImage?.decode()
+        guard let indices = storedImageData ?? decoded?.indices,
+              let palette = storedImagePalette ?? decoded?.palette,
+              let numberOfColors = storedNumberOfColors ?? decoded?.numberOfColors
+        else { return nil }
+        return DecodedSubtitleImage(indices: indices, palette: palette, numberOfColors: numberOfColors)
+    }
+
+    /// The image to read, decoding an encoded image, or nil if the subtitle has none.
+    ///
+    /// The decoded pixels belong to the image source alone, so they are freed once it has been read.
     func makeImageSource() -> SubtitleImageSource? {
-        guard
-            let imageWidth,
-            let imageData,
-            let imagePalette,
-            let numberOfColors,
-            imageWidth > 0
-        else {
+        guard let imageWidth, imageWidth > 0, let image = decodedImage() else {
             return nil
         }
 
-        let availableHeight = imageData.count / imageWidth
+        let availableHeight = image.indices.count / imageWidth
         let resolvedHeight = min(imageHeight ?? availableHeight, availableHeight)
         guard resolvedHeight > 0 else {
             return nil
@@ -73,9 +126,9 @@ final class Subtitle: @unchecked Sendable {
 
         return SubtitleImageSource(width: imageWidth,
                                    height: resolvedHeight,
-                                   imageData: imageData,
-                                   imagePalette: imagePalette,
-                                   numberOfColors: numberOfColors)
+                                   imageData: image.indices,
+                                   imagePalette: image.palette,
+                                   numberOfColors: image.numberOfColors)
     }
 }
 

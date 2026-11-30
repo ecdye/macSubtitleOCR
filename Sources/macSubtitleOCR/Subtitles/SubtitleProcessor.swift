@@ -116,13 +116,24 @@ private struct OCRSubtitleTaskInput {
     let index: Int
     let startTimestamp: TimeInterval?
     let endTimestamp: TimeInterval?
-    let imageSource: SubtitleImageSource?
+    /// The subtitle, its bitmap still encoded until the task reading it decodes it.
+    private let subtitle: Subtitle
 
     init(_ subtitle: Subtitle) {
         index = subtitle.index
         startTimestamp = subtitle.startTimestamp
         endTimestamp = subtitle.endTimestamp
-        imageSource = subtitle.makeImageSource()
+        self.subtitle = subtitle
+    }
+
+    /// Decodes the subtitle's bitmap and draws it, or nil if it has nothing to draw.
+    ///
+    /// Decoding here, in the task, rather than when the track is parsed, lets the bitmaps decode in
+    /// parallel, and the pixels go as soon as the image is drawn, so only those in flight are in memory.
+    func makeImage(invert: Bool) -> CGImage? {
+        guard let imageSource = subtitle.makeImageSource(), imageSource.width > 0, imageSource.height > 0
+        else { return nil }
+        return imageSource.createImage(invert)
     }
 
     func makeSubtitle(text: String) -> Subtitle {
@@ -209,8 +220,7 @@ struct SubtitleProcessor {
                            using recognizer: TextRecognizer) async {
         let subIndex = taskInput.index
 
-        guard !shouldSkip(taskInput), let imageSource = taskInput.imageSource,
-              let subImage = imageSource.createImage(invert) else {
+        guard let subImage = taskInput.makeImage(invert: invert) else {
             print("Found invalid image for track: \(trackNumber), index: \(subIndex), creating an empty placeholder!")
             await accumulator.append(taskInput.makeSubtitle(text: ""),
                                      SubtitleJSONResult(index: subIndex, lines: [], text: ""))
@@ -274,13 +284,6 @@ struct SubtitleProcessor {
     private func others(_ readings: [String], than chosen: String) -> [String] {
         var seen: Set = [chosen]
         return readings.filter { seen.insert($0).inserted }
-    }
-
-    private func shouldSkip(_ taskInput: OCRSubtitleTaskInput) -> Bool {
-        guard let imageSource = taskInput.imageSource else {
-            return true
-        }
-        return imageSource.width == 0 || imageSource.height == 0
     }
 
     /// Builds the text recognizer shared by every subtitle in the track.
