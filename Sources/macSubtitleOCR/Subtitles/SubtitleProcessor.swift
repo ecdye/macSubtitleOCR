@@ -142,37 +142,33 @@ private struct OCRSubtitleTaskInput {
 }
 
 struct SubtitleProcessor {
-    private let subtitles: [Subtitle]
-    private let trackNumber: Int
-    private let invert: Bool
-    private let saveImages: Bool
-    private let language: String
-    private let customWords: [String]?
-    private let fastMode: Bool
-    private let disableLanguageCorrection: Bool
-    private let disableICorrection: Bool
-    private let forceOldAPI: Bool
-    private let outputDirectory: String
-    private let maxConcurrentTasks: Int
-
-    init(for subtitles: [Subtitle], from trackNumber: Int, withOptions invert: Bool, _ saveImages: Bool, _ language: String,
-         _ customWords: [String]?, _ fastMode: Bool, _ disableLanguageCorrection: Bool, _ disableICorrection: Bool,
-         _ forceOldAPI: Bool, _ outputDirectory: String, _ maxConcurrentTasks: Int) {
-        self.subtitles = subtitles
-        self.trackNumber = trackNumber
-        self.invert = invert
-        self.saveImages = saveImages
-        self.language = language
-        self.customWords = customWords
-        self.fastMode = fastMode
-        self.disableLanguageCorrection = disableLanguageCorrection
-        self.disableICorrection = disableICorrection
-        self.forceOldAPI = forceOldAPI
-        self.outputDirectory = outputDirectory
-        self.maxConcurrentTasks = maxConcurrentTasks
+    /// How the subtitles are recognized and saved: the same for every track of a run, unlike the track's
+    /// number and languages.
+    struct Settings {
+        var invert = false
+        var saveImages = false
+        var customWords: [String]?
+        var fastMode = false
+        var disableLanguageCorrection = false
+        var disableICorrection = false
+        var forceOldAPI = false
+        var outputDirectory: String
+        var maxConcurrentTasks = 1
     }
 
-    /// Recognizes every subtitle of the track, at most `maxConcurrentTasks` at a time.
+    private let subtitles: [Subtitle]
+    private let trackNumber: Int
+    private let language: String
+    private let settings: Settings
+
+    init(for subtitles: [Subtitle], from trackNumber: Int, in language: String, with settings: Settings) {
+        self.subtitles = subtitles
+        self.trackNumber = trackNumber
+        self.language = language
+        self.settings = settings
+    }
+
+    /// Recognizes every subtitle of the track, at most `settings.maxConcurrentTasks` at a time.
     ///
     /// The CLI instead runs every track's subtitles through one `TrackPool`, with `recognize` and `result`.
     func process() async throws -> macSubtitleOCRResult {
@@ -183,7 +179,7 @@ struct SubtitleProcessor {
                         process: { await recognize($0, into: accumulator, using: recognizer) },
                         finish: {})
         }
-        await TrackPool.run([track], maxConcurrentTasks: maxConcurrentTasks) { _, _ in }
+        await TrackPool.run([track], maxConcurrentTasks: settings.maxConcurrentTasks) { _, _ in }
         return await result(from: accumulator)
     }
 
@@ -219,7 +215,7 @@ struct SubtitleProcessor {
         let taskInput = OCRSubtitleTaskInput(subtitle)
         let subIndex = taskInput.index
 
-        guard let subImage = taskInput.makeImage(invert: invert) else {
+        guard let subImage = taskInput.makeImage(invert: settings.invert) else {
             Diagnostics.report("Found invalid image for track: \(trackNumber), index: \(subIndex), "
                 + "creating an empty placeholder!")
             await accumulator.append(taskInput.makeSubtitle(text: ""),
@@ -228,7 +224,7 @@ struct SubtitleProcessor {
         }
 
         // Save subtitle image as PNG if requested
-        if saveImages {
+        if settings.saveImages {
             do {
                 try saveImage(subImage, index: subIndex)
             } catch {
@@ -237,7 +233,7 @@ struct SubtitleProcessor {
         }
 
         let (subtitleText, subtitleLines) = await recognizer(subImage)
-        let correctedText = if Self.correctsEnglishI(for: language), !disableICorrection {
+        let correctedText = if Self.correctsEnglishI(for: language), !settings.disableICorrection {
             Self.correctingEnglishI(in: subtitleText)
         } else {
             subtitleText
@@ -307,9 +303,9 @@ struct SubtitleProcessor {
     /// upside down. Starting from the other way up, the recognizer's decision lands on the line as drawn.
     /// The lines are then put in reading order by position; `assemble` says why.
     func makeTextRecognizer() -> TextRecognizer {
-        if !forceOldAPI, #available(macOS 15.0, *) {
-            let request = createRecognizeTextRequest(usingLanguageCorrection: !disableLanguageCorrection)
-            let uncorrected = disableLanguageCorrection
+        if !settings.forceOldAPI, #available(macOS 15.0, *) {
+            let request = createRecognizeTextRequest(usingLanguageCorrection: !settings.disableLanguageCorrection)
+            let uncorrected = settings.disableLanguageCorrection
                 ? nil
                 : createRecognizeTextRequest(usingLanguageCorrection: false)
 
@@ -329,12 +325,13 @@ struct SubtitleProcessor {
         let queue = DispatchQueue(label: "com.ecdye.macSubtitleOCR.textRecognition", attributes: .concurrent)
         @Sendable func perform(_ image: CGImage,
                                orientation: CGImagePropertyOrientation) -> [VNRecognizedTextObservation] {
-            let request = createLegacyRecognizeTextRequest(usingLanguageCorrection: !disableLanguageCorrection)
+            let request = createLegacyRecognizeTextRequest(
+                usingLanguageCorrection: !settings.disableLanguageCorrection)
             try? VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:]).perform([request])
             if let results = request.results, !results.isEmpty {
                 return results
             }
-            guard !disableLanguageCorrection else { return [] }
+            guard !settings.disableLanguageCorrection else { return [] }
             let uncorrected = createLegacyRecognizeTextRequest(usingLanguageCorrection: false)
             try? VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:]).perform([uncorrected])
             return uncorrected.results ?? []
@@ -425,7 +422,7 @@ struct SubtitleProcessor {
         request.recognitionLevel = getOCRMode()
         request.usesLanguageCorrection = usingLanguageCorrection
         request.recognitionLanguages = language.split(separator: ",").map { Locale.Language(identifier: String($0)) }
-        if let customWords {
+        if let customWords = settings.customWords {
             request.customWords = customWords
         }
         return request
@@ -437,7 +434,7 @@ struct SubtitleProcessor {
         request.usesLanguageCorrection = usingLanguageCorrection
         request.revision = VNRecognizeTextRequestRevision3
         request.recognitionLanguages = language.split(separator: ",").map { String($0) }
-        if let customWords {
+        if let customWords = settings.customWords {
             request.customWords = customWords
         }
         return request
@@ -516,7 +513,7 @@ struct SubtitleProcessor {
     }
 
     private func saveImage(_ image: CGImage, index: Int) throws {
-        let outputDirectory = URL(fileURLWithPath: outputDirectory)
+        let outputDirectory = URL(fileURLWithPath: settings.outputDirectory)
         let imageDirectory = outputDirectory.appendingPathComponent("images/" + "track_\(trackNumber)/")
         let pngPath = imageDirectory.appendingPathComponent("subtitle_\(index).png")
 
@@ -534,10 +531,10 @@ struct SubtitleProcessor {
 
     @available(macOS 15.0, *)
     private func getOCRMode() -> RecognizeTextRequest.RecognitionLevel {
-        fastMode ? .fast : .accurate
+        settings.fastMode ? .fast : .accurate
     }
 
     private func getOCRMode() -> VNRequestTextRecognitionLevel {
-        fastMode ? .fast : .accurate
+        settings.fastMode ? .fast : .accurate
     }
 }

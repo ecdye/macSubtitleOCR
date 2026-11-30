@@ -231,8 +231,8 @@ private func solidRect(x: Int = 0, y: Int, width: Int = 4, height: Int = 2,
     ])
 
     let subtitles = SubtitleTimeline.subtitles(from: [frame])
-    let processor = try SubtitleProcessor(for: subtitles, from: 0, withOptions: false, false, "en",
-                                          nil, false, false, false, false, makeOutputDirectory(), 1)
+    let processor = try SubtitleProcessor(for: subtitles, from: 0, in: "en",
+                                          with: .init(outputDirectory: makeOutputDirectory()))
     let recognized = try await processor.process().srt.map { $0.text ?? "" }
     #expect(recognized == ["Love what they have done\nwith the place"])
 }
