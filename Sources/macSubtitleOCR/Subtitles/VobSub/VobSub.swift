@@ -90,7 +90,7 @@ struct VobSub {
     private func extractSubtitleImages(buffer: UnsafeRawBufferPointer, stream: VobSubIDX.Stream, palette: [UInt8]?,
                                        substream: Int?) -> [Subtitle] {
         if buffer.count == 0 {
-            print("Found empty VobSub buffer, skipping track!")
+            Diagnostics.report("Found empty VobSub buffer, skipping track!")
             return []
         }
         var subtitles = [Subtitle]()
@@ -120,7 +120,7 @@ struct VobSub {
                 subtitles.append(parser.subtitle)
             } catch {
                 // Keep an empty subtitle in its place so the numbering and timing of the rest stay intact.
-                print("Skipping VobSub subtitle \(index + 1): \(error)", to: &stderr)
+                Diagnostics.report("Skipping VobSub subtitle \(index + 1): \(error)")
                 subtitles.append(Subtitle(index: index + 1, startTimestamp: timestamp))
             }
         }

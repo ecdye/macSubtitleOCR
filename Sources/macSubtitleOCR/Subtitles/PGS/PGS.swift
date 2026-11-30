@@ -76,7 +76,7 @@ struct PGS {
     private mutating func parseData(_ buffer: UnsafeRawBufferPointer) {
         var offset = 0
         guard buffer.count > pgsHeaderLength else {
-            print("Found empty PGS buffer, skipping track!")
+            Diagnostics.report("Found empty PGS buffer, skipping track!")
             return
         }
         // The subtitle on screen, until a display set takes it down or replaces it, and its pixels once
@@ -154,8 +154,8 @@ struct PGS {
             guard segmentLength != 0 else { continue }
 
             guard offset + segmentLength <= buffer.count else {
-                print("Segment of length \(segmentLength) extends past the end of the stream, " +
-                    "abandoning remaining segments!", to: &stderr)
+                Diagnostics.report("Segment of length \(segmentLength) extends past the end of the stream, " +
+                    "abandoning remaining segments!")
                 offset = buffer.count
                 break
             }
@@ -172,7 +172,7 @@ struct PGS {
                                       updating: epochPalettes[buffer[offset]])
                     epochPalettes[pds.id] = pds
                 } catch {
-                    print("Skipping PGS palette segment of invalid length \(segmentLength)", to: &stderr)
+                    Diagnostics.report("Skipping PGS palette segment of invalid length \(segmentLength)")
                 }
                 offset += segmentLength
             case 0x15:
@@ -204,7 +204,7 @@ struct PGS {
                     }
                 } catch {
                     // The object this segment starts or continues is incomplete, so it is dropped as well.
-                    print("Skipping PGS object segment of invalid length \(segmentLength)", to: &stderr)
+                    Diagnostics.report("Skipping PGS object segment of invalid length \(segmentLength)")
                     pendingObject = nil
                     offset += segmentLength
                     continue
@@ -278,7 +278,7 @@ struct PGS {
             problem = "its \(ods.encodedDataLength) bytes of RLE data cannot describe \(ods.objectHeight) lines"
         }
         guard let problem else { return true }
-        print("Skipping \(ods.objectWidth)x\(ods.objectHeight) PGS object: \(problem)", to: &stderr)
+        Diagnostics.report("Skipping \(ods.objectWidth)x\(ods.objectHeight) PGS object: \(problem)")
         return false
     }
 
@@ -357,8 +357,8 @@ struct PGS {
         let width = min(crop.x + crop.width, ods.objectWidth) - x
         let height = min(crop.y + crop.height, ods.objectHeight) - y
         guard width > 0, height > 0 else {
-            print("Skipping \(ods.objectWidth)x\(ods.objectHeight) PGS object: its \(crop.width)x\(crop.height) " +
-                "crop at (\(crop.x), \(crop.y)) leaves nothing to show", to: &stderr)
+            Diagnostics.report("Skipping \(ods.objectWidth)x\(ods.objectHeight) PGS object: " +
+                "its \(crop.width)x\(crop.height) crop at (\(crop.x), \(crop.y)) leaves nothing to show")
             return nil
         }
         return Area(x: x, y: y, width: width, height: height)

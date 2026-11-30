@@ -11,7 +11,6 @@ import os
 import UniformTypeIdentifiers
 
 private let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "main")
-nonisolated(unsafe) var stderr = FileHandleOutputStream(.standardError)
 
 @main
 struct macSubtitleOCR: AsyncParsableCommand {
@@ -40,7 +39,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
         let (requested, warnings) = Self.requestedLanguages(options.languages,
                                                             fastMode: experimentalOptions.fastMode)
         for warning in warnings {
-            print("Warning: \(warning)", to: &stderr)
+            Diagnostics.report("Warning: \(warning)")
         }
         var failedTracks: [Int] = []
         // swiftformat:disable all
@@ -50,10 +49,10 @@ struct macSubtitleOCR: AsyncParsableCommand {
         } catch let macSubtitleOCRError.fileReadError(string), let macSubtitleOCRError.invalidInputFile(string),
                 let macSubtitleOCRError.ffmpegError(string), let macSubtitleOCRError.invalidRLE(string),
                 let macSubtitleOCRError.invalidODSDimensions(string) {
-            print("Error: \(string), exiting...", to: &stderr)
+            Diagnostics.report("Error: \(string), exiting...")
             throw ExitCode.failure
         } catch {
-            print("Error: \(error.localizedDescription), exiting...", to: &stderr)
+            Diagnostics.report("Error: \(error.localizedDescription), exiting...")
             throw ExitCode.failure
         }
         // swiftformat:enable all
@@ -61,7 +60,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
         // Every other track has been written; the run still fails so that a script can tell.
         guard failedTracks.isEmpty else {
             let count = failedTracks.count
-            print("Error: \(count) subtitle track\(count == 1 ? "" : "s") failed, exiting...", to: &stderr)
+            Diagnostics.report("Error: \(count) subtitle track\(count == 1 ? "" : "s") failed, exiting...")
             throw ExitCode.failure
         }
     }
@@ -154,7 +153,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
         if ffmpeg.tracks.isEmpty {
             // As the internal decoder passes over a track with no forced subtitles, not failing the run.
             if options.forcedOnly, ffmpeg.bitmapStreamCount > 0 {
-                print("No forced subtitles found in \(input), skipping it...", to: &stderr)
+                Diagnostics.report("No forced subtitles found in \(input), skipping it...")
                 return []
             }
             throw macSubtitleOCRError.invalidInputFile("No bitmap subtitles found in \(input)")
@@ -198,8 +197,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
         if fastMode, let trackLanguage,
            RecognitionLanguage.identifier(for: trackLanguage, supported: RecognitionLanguage.supportedFast) == nil,
            RecognitionLanguage.identifier(for: trackLanguage, supported: RecognitionLanguage.supported) != nil {
-            print("Warning: track \(track) language '\(trackLanguage)' is not supported in fast mode, leaving it out",
-                  to: &stderr)
+            Diagnostics.report("Warning: track \(track) language '\(trackLanguage)' is not supported in fast mode, "
+                + "leaving it out")
         }
         return Self.recognitionLanguages(requested, adding: trackLanguage,
                                          supported: RecognitionLanguage.supported(fastMode: fastMode))
@@ -244,7 +243,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
         var failedTracks: [Int] = []
         await TrackPool.run(tracks, maxConcurrentTasks: options.maxThreads) { trackNumber, error in
             let message = (error as? macSubtitleOCRError)?.description ?? error.localizedDescription
-            print("Error: track \(trackNumber) failed: \(message), skipping it...", to: &stderr)
+            Diagnostics.report("Error: track \(trackNumber) failed: \(message), skipping it...")
             failedTracks.append(trackNumber)
         }
         return failedTracks
@@ -264,7 +263,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
             if options.forcedOnly {
                 subtitles = subtitles.forcedSubtitles()
                 guard !subtitles.isEmpty else {
-                    print("Track \(trackNumber) has no forced subtitles, skipping it...", to: &stderr)
+                    Diagnostics.report("Track \(trackNumber) has no forced subtitles, skipping it...")
                     return nil
                 }
             }

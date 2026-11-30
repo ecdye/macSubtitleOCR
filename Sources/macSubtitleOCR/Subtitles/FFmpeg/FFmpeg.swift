@@ -76,7 +76,7 @@ struct FFmpeg {
                     isForcedTrack: stream.pointee.disposition & AV_DISPOSITION_FORCED != 0, forcedOnly: forcedOnly)
                 trackStreams[i] = i
             } catch {
-                print("Warning: skipping subtitle stream \(i): \(error)", to: &stderr)
+                Diagnostics.report("Warning: skipping subtitle stream \(i): \(error)")
                 stream.pointee.discard = AVDISCARD_ALL
             }
         }
@@ -88,9 +88,8 @@ struct FFmpeg {
 
         let numbering = Self.trackNumbers(for: Array(subtitleTracks.keys), containerNumbers: container.numbers)
         if numbering.fellBack {
-            print("Warning: could not match the subtitle streams of \(sub) to its track numbers, so its tracks "
-                + "are numbered by stream index; output file names may differ from the internal decoder's",
-                to: &stderr)
+            Diagnostics.report("Warning: could not match the subtitle streams of \(sub) to its track numbers, "
+                + "so its tracks are numbered by stream index; output file names may differ from the internal decoder's")
         }
         let numbers = numbering.numbers
         tracks = subtitleTracks.map { index, subtitles in

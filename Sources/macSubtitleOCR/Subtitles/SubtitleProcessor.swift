@@ -207,9 +207,9 @@ struct SubtitleProcessor {
 
         for subtitle in blank {
             let at = subtitle.startTimestamp?.srtTimestamp ?? "an unknown time"
-            print("No text recognized for track \(trackNumber), subtitle \(subtitle.index) at \(at)", to: &stderr)
+            Diagnostics.report("No text recognized for track \(trackNumber), subtitle \(subtitle.index) at \(at)")
         }
-        print("Track \(trackNumber): \(blank.count) of \(subtitles.count) subtitles produced no text", to: &stderr)
+        Diagnostics.report("Track \(trackNumber): \(blank.count) of \(subtitles.count) subtitles produced no text")
     }
 
     /// Recognizes `subtitle`, one of the track's, into `accumulator` with a recognizer from
@@ -220,7 +220,8 @@ struct SubtitleProcessor {
         let subIndex = taskInput.index
 
         guard let subImage = taskInput.makeImage(invert: invert) else {
-            print("Found invalid image for track: \(trackNumber), index: \(subIndex), creating an empty placeholder!")
+            Diagnostics.report("Found invalid image for track: \(trackNumber), index: \(subIndex), "
+                + "creating an empty placeholder!")
             await accumulator.append(taskInput.makeSubtitle(text: ""),
                                      SubtitleJSONResult(index: subIndex, lines: [], text: ""))
             return
@@ -231,7 +232,7 @@ struct SubtitleProcessor {
             do {
                 try saveImage(subImage, index: subIndex)
             } catch {
-                print("Error saving image \(trackNumber)-\(subIndex): \(error.localizedDescription)", to: &stderr)
+                Diagnostics.report("Error saving image \(trackNumber)-\(subIndex): \(error.localizedDescription)")
             }
         }
 
