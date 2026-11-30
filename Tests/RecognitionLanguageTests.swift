@@ -235,3 +235,13 @@ func noRecognizableRequestedLanguageFallsBackToEnglish(option: String) {
 func iCorrectionFollowsFirstLanguage(languages: String, corrects: Bool) {
     #expect(SubtitleProcessor.correctsEnglishI(for: languages) == corrects)
 }
+
+/// Issue #94: the lone `l` pattern is compiled once rather than per subtitle; these pin what it replaces.
+@Test(arguments: [
+    ("l am here", "I am here"), ("l", "I"), ("hello", "hello"), ("l think l can", "I think I can"),
+    ("l\nl", "I\nI"), ("(l)", "(I)"), ("l'eau", "I'eau"), ("l’m", "I’m"), ("L am", "L am"),
+    ("él", "él"), ("lé", "lé"), ("1l", "1l"), ("l1", "l1"), ("_l", "_l"), ("ll", "ll"), ("", "")
+])
+func iCorrectionReplacesLoneL(text: String, corrected: String) {
+    #expect(SubtitleProcessor.correctingEnglishI(in: text) == corrected)
+}
