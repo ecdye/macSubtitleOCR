@@ -67,6 +67,49 @@ struct PreparedImage {
         self.image = drawn
         self.geometry = geometry
     }
+
+    /// The part of the image around `box`, a box in its pixels measured from the top left, with half the
+    /// box's height to spare on every side, or nil if that leaves nothing inside the image.
+    ///
+    /// The room is there for the same reason as the margin: glyphs flush with the edge lose their outer
+    /// strokes to the recognizer.
+    func region(around box: CGRect) -> CGImage? {
+        let pad = box.height / 2
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let rect = box.insetBy(dx: -pad, dy: -pad).intersection(bounds)
+        guard !rect.isEmpty else { return nil }
+        return image.cropping(to: rect)
+    }
+}
+
+/// A recognized line, with its box in the pixels of the subtitle measured from the top left.
+struct PlacedLine {
+    let text: String
+    let confidence: Float
+    let rect: CGRect
+    /// The line's box in the pixels of the prepared image it was read from, measured from the top left.
+    let pageRect: CGRect
+    let alternates: [String]
+    /// Whether the recognizer read the line the right way up.
+    let upright: Bool
+
+    var subtitleLine: SubtitleLine {
+        SubtitleLine(text: text, confidence: confidence, x: max(0, Int(rect.minX)), width: Int(rect.width),
+                     y: max(0, Int(rect.minY)), height: Int(rect.height), alternates: alternates)
+    }
+
+    /// The line with the text of `rereading`, the lines read when it was read again on its own, in its
+    /// own place; or the line as it is if nothing was read.
+    ///
+    /// Only the text, confidence and alternates of `rereading` are used. Their boxes are measured in the
+    /// image they were read from, not the subtitle.
+    func replacingReading(with rereading: [PlacedLine]) -> PlacedLine {
+        guard let first = rereading.first else { return self }
+        return PlacedLine(text: rereading.map(\.text).joined(separator: "\n"),
+                          confidence: rereading.map(\.confidence).min() ?? first.confidence,
+                          rect: rect, pageRect: pageRect,
+                          alternates: rereading.count == 1 ? first.alternates : [], upright: true)
+    }
 }
 
 private struct OCRSubtitleTaskInput {
@@ -253,6 +296,14 @@ struct SubtitleProcessor {
     /// no context, a subtitle holding nothing but a team name for instance, comes back empty; switching
     /// correction off recovers the text the detector already had. That reading is only ever reached from
     /// nothing, so it cannot cost a subtitle a reading it already had.
+    ///
+    /// The recognizer decides for itself which way up each line is drawn, and can settle on upside down
+    /// for a short line that reads as other characters that way up: "Oh!" read as "¡40", "MOM" as "WOW".
+    /// Nothing in the request turns that decision off, and the orientation given with an image describes
+    /// the whole image rather than each line. The decision shows in the line's corners (`isUpright`), and
+    /// a line read upside down is read again on its own, cropped from the prepared image and declared
+    /// upside down. Starting from the other way up, the recognizer's decision lands on the line as drawn.
+    /// The lines are then put in reading order by position; `assemble` says why.
     private func makeTextRecognizer() -> TextRecognizer {
         if !forceOldAPI, #available(macOS 15.0, *) {
             let request = createRecognizeTextRequest(usingLanguageCorrection: !disableLanguageCorrection)
@@ -260,21 +311,26 @@ struct SubtitleProcessor {
                 ? nil
                 : createRecognizeTextRequest(usingLanguageCorrection: false)
 
-            @Sendable func read(_ image: CGImage) async -> [RecognizedTextObservation] {
-                if let observations = try? await request.perform(on: image), !observations.isEmpty {
+            @Sendable func read(_ image: CGImage,
+                                orientation: CGImagePropertyOrientation? = nil) async -> [RecognizedTextObservation] {
+                if let observations = try? await request.perform(on: image, orientation: orientation),
+                   !observations.isEmpty {
                     return observations
                 }
                 guard let uncorrected else { return [] }
-                return await (try? uncorrected.perform(on: image)) ?? []
+                return await (try? uncorrected.perform(on: image, orientation: orientation)) ?? []
             }
 
             return { image in
                 let page = PreparedImage(image) ?? PreparedImage(unchanged: image)
-                let observations = await read(page.image)
-                var text = ""
-                var lines: [SubtitleLine] = []
-                processRecognizedText(observations, &text, &lines, page, CGSize(width: image.width, height: image.height))
-                return (text, lines)
+                var lines = await read(page.image).compactMap { placedLine($0, page) }
+                for index in lines.indices where !lines[index].upright {
+                    guard let region = page.region(around: lines[index].pageRect) else { continue }
+                    let rereading = await read(region, orientation: .down)
+                        .compactMap { placedLine($0, PreparedImage(unchanged: region)) }
+                    lines[index] = lines[index].replacingReading(with: rereading)
+                }
+                return Self.assemble(lines)
             }
         }
 
@@ -285,25 +341,31 @@ struct SubtitleProcessor {
                 // Swift concurrency executor would tie up one of the cooperative pool's fixed number of
                 // threads, and enough concurrent requests deadlock the pool, so it runs on its own queue.
                 queue.async {
-                    func read(_ image: CGImage) -> [VNRecognizedTextObservation] {
+                    func read(_ image: CGImage,
+                              orientation: CGImagePropertyOrientation = .up) -> [VNRecognizedTextObservation] {
                         let request = createLegacyRecognizeTextRequest(
                             usingLanguageCorrection: !disableLanguageCorrection)
-                        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                        try? VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:])
+                            .perform([request])
                         if let results = request.results, !results.isEmpty {
                             return results
                         }
                         guard !disableLanguageCorrection else { return [] }
                         let uncorrected = createLegacyRecognizeTextRequest(usingLanguageCorrection: false)
-                        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([uncorrected])
+                        try? VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:])
+                            .perform([uncorrected])
                         return uncorrected.results ?? []
                     }
 
                     let page = PreparedImage(image) ?? PreparedImage(unchanged: image)
-                    let results = read(page.image)
-                    var text = ""
-                    var lines: [SubtitleLine] = []
-                    processRecognizedText(results, &text, &lines, page, image.width, image.height)
-                    continuation.resume(returning: (text, lines))
+                    var lines = read(page.image).compactMap { placedLine($0, page) }
+                    for index in lines.indices where !lines[index].upright {
+                        guard let region = page.region(around: lines[index].pageRect) else { continue }
+                        let rereading = read(region, orientation: .down)
+                            .compactMap { placedLine($0, PreparedImage(unchanged: region)) }
+                        lines[index] = lines[index].replacingReading(with: rereading)
+                    }
+                    continuation.resume(returning: Self.assemble(lines))
                 }
             }
         }
@@ -356,61 +418,76 @@ struct SubtitleProcessor {
         return request
     }
 
-    /// Collect the lines recognized in `page`, with their boxes in the pixels of the subtitle it was
-    /// drawn from, which is `size`.
+    /// One recognized line, with its box in the pixels of the subtitle `page` was drawn from.
     @available(macOS 15.0, *)
-    private func processRecognizedText(_ result: [RecognizedTextObservation]?, _ text: inout String,
-                                       _ lines: inout [SubtitleLine], _ page: PreparedImage, _ size: CGSize) {
+    private func placedLine(_ observation: RecognizedTextObservation, _ page: PreparedImage) -> PlacedLine? {
         let pageSize = CGSize(width: page.image.width, height: page.image.height)
-        text = result?.compactMap { observation in
-            let candidates = observation.topCandidates(candidatesToConsider)
-            guard let (candidate, string, alternates) = bestCandidate(among: candidates.map { ($0, $0.string) })
-            else { return "" }
-            let confidence = candidate.confidence
-            let stringRange = string.startIndex ..< string.endIndex
-            let boundingBox = candidate.boundingBox(for: stringRange)?.boundingBox
-            let rect = page.geometry.original(boundingBox?.toImageCoordinates(pageSize, origin: .upperLeft) ?? .zero)
-            let line = SubtitleLine(
-                text: string,
-                confidence: confidence,
-                x: max(0, Int(rect.minX)),
-                width: Int(rect.size.width),
-                y: max(0, Int(size.height - rect.minY - rect.size.height)),
-                height: Int(rect.size.height),
-                alternates: alternates)
-            lines.append(line)
-
-            return string
-        }.joined(separator: "\n") ?? ""
+        let candidates = observation.topCandidates(candidatesToConsider)
+        guard let (candidate, string, alternates) = bestCandidate(among: candidates.map { ($0, $0.string) })
+        else { return nil }
+        let stringRange = string.startIndex ..< string.endIndex
+        let boundingBox = candidate.boundingBox(for: stringRange)?.boundingBox
+        let pageRect = boundingBox?.toImageCoordinates(pageSize, origin: .upperLeft) ?? .zero
+        let upright = Self.isUpright(topLeft: observation.topLeft.toImageCoordinates(pageSize),
+                                     bottomLeft: observation.bottomLeft.toImageCoordinates(pageSize))
+        return PlacedLine(text: string, confidence: candidate.confidence, rect: page.geometry.original(pageRect),
+                          pageRect: pageRect, alternates: alternates, upright: upright)
     }
 
-    /// Collect the lines recognized in `page`, with their boxes in the pixels of the subtitle it was
-    /// drawn from, which is `width` by `height`.
-    private func processRecognizedText(_ observations: [VNRecognizedTextObservation]?, _ text: inout String,
-                                       _ lines: inout [SubtitleLine], _ page: PreparedImage, _: Int,
-                                       _ height: Int) {
-        text = observations?.compactMap { observation in
-            let candidates = observation.topCandidates(candidatesToConsider)
-            guard let (candidate, string, alternates) = bestCandidate(among: candidates.map { ($0, $0.string) })
-            else { return "" }
-            let confidence = candidate.confidence
-            let stringRange = string.startIndex ..< string.endIndex
-            let boundingBox = try? candidate.boundingBox(for: stringRange)?.boundingBox
-            let rect = page.geometry.original(
-                VNImageRectForNormalizedRect(boundingBox ?? .zero, page.image.width, page.image.height))
+    /// One recognized line, with its box in the pixels of the subtitle `page` was drawn from.
+    private func placedLine(_ observation: VNRecognizedTextObservation, _ page: PreparedImage) -> PlacedLine? {
+        let candidates = observation.topCandidates(candidatesToConsider)
+        guard let (candidate, string, alternates) = bestCandidate(among: candidates.map { ($0, $0.string) })
+        else { return nil }
+        let stringRange = string.startIndex ..< string.endIndex
+        let boundingBox = try? candidate.boundingBox(for: stringRange)?.boundingBox
+        // Vision measures from the bottom left; the box is turned to measure from the top left.
+        let fromBottom = VNImageRectForNormalizedRect(boundingBox ?? .zero, page.image.width, page.image.height)
+        let pageRect = CGRect(x: fromBottom.minX, y: CGFloat(page.image.height) - fromBottom.maxY,
+                              width: fromBottom.width, height: fromBottom.height)
+        let upright = Self.isUpright(
+            topLeft: VNImagePointForNormalizedPoint(observation.topLeft, page.image.width, page.image.height),
+            bottomLeft: VNImagePointForNormalizedPoint(observation.bottomLeft, page.image.width, page.image.height))
+        return PlacedLine(text: string, confidence: candidate.confidence, rect: page.geometry.original(pageRect),
+                          pageRect: pageRect, alternates: alternates, upright: upright)
+    }
 
-            let line = SubtitleLine(
-                text: string,
-                confidence: confidence,
-                x: max(0, Int(rect.minX)),
-                width: Int(rect.size.width),
-                y: max(0, Int(CGFloat(height) - rect.minY - rect.size.height)),
-                height: Int(rect.size.height),
-                alternates: alternates)
-            lines.append(line)
+    /// Whether a line whose corners the recognizer reports at these points was read the right way up.
+    ///
+    /// The corners are named for the line as the recognizer read it, in image pixels measured from the
+    /// bottom left, so the line's upward direction runs from `bottomLeft` to `topLeft`. Read the right
+    /// way up, that direction points up the image; read rotated, it points sideways or down. A subtitle
+    /// is drawn level and upright, so a line whose upward direction is nearer sideways than up was read
+    /// rotated.
+    static func isUpright(topLeft: CGPoint, bottomLeft: CGPoint) -> Bool {
+        let rise = topLeft.y - bottomLeft.y
+        return rise > abs(topLeft.x - bottomLeft.x)
+    }
 
-            return string
-        }.joined(separator: "\n") ?? ""
+    /// The text and lines of a subtitle from the lines recognized in it, in reading order by position.
+    ///
+    /// The recognizer's own order is reading order only for lines it read upright: a line read rotated
+    /// comes where the rotated reading would put it, so the bottom line of a subtitle read upside down
+    /// comes first, and reading it again does not move it.
+    static func assemble(_ lines: [PlacedLine]) -> (String, [SubtitleLine]) {
+        let ordered = readingOrder(lines).map(\.subtitleLine)
+        return (ordered.map(\.text).joined(separator: "\n"), ordered)
+    }
+
+    /// `lines` in the order they are read: rows from the top down, and within a row from the left.
+    ///
+    /// A line whose vertical middle lies within the height of a row's topmost line is on that row. That
+    /// keeps together the pieces of one displayed row that the recognizer returned as separate lines.
+    static func readingOrder(_ lines: [PlacedLine]) -> [PlacedLine] {
+        var rows: [[PlacedLine]] = []
+        for line in lines.sorted(by: { $0.rect.midY < $1.rect.midY }) {
+            if let top = rows.last?.first, (top.rect.minY ... top.rect.maxY).contains(line.rect.midY) {
+                rows[rows.count - 1].append(line)
+            } else {
+                rows.append([line])
+            }
+        }
+        return rows.flatMap { $0.sorted { $0.rect.minX < $1.rect.minX } }
     }
 
     private func saveImage(_ image: CGImage, index: Int) throws {

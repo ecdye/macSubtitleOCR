@@ -45,9 +45,10 @@ func similarityPercentage(of lhs: String, and rhs: String) -> Double {
 /// The frames in `ocr-samples.json` are real subtitle glyphs because rendered ones are too clean to
 /// stand in for anti-aliasing. What the callers here provoke is a recognizer decision about the words
 /// or about the size of the frame rather than about the shapes, so drawing the text is enough.
-func renderedSubtitle(_ text: String, index: Int, pointSize: CGFloat = 40, padding: Int = 4,
+func renderedSubtitle(_ text: String, index: Int, font fontName: String = "Helvetica",
+                      pointSize: CGFloat = 40, padding: Int = 4,
                       transparent: Bool = false) throws -> Subtitle {
-    let font = CTFontCreateWithName("Helvetica" as CFString, pointSize, nil)
+    let font = CTFontCreateWithName(fontName as CFString, pointSize, nil)
     let attributes: [NSAttributedString.Key: Any] = [
         NSAttributedString.Key(kCTFontAttributeName as String): font,
         NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
