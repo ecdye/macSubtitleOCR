@@ -8,7 +8,7 @@
 
 import Foundation
 
-struct ODS {
+struct ODS: Equatable {
     // MARK: - Properties
 
     private(set) var objectWidth: Int = 0

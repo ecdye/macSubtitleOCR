@@ -31,6 +31,8 @@ struct VobSubParser {
     private let masterPalette: [UInt8]?
     private let substream: Int?
     private let delay: TimeInterval
+    /// The subpicture's run-length encoded bitmap, both fields, as its packets carry it.
+    private var rle = Data()
 
     // MARK: - Lifecycle
 
@@ -47,14 +49,15 @@ struct VobSubParser {
     init(index: Int, buffer: UnsafeRawBufferPointer, timestamp: TimeInterval, offset: UInt64,
          nextOffset: UInt64, idxPalette: [UInt8]?, substream: Int? = nil, delay: TimeInterval = 0,
          colors: Colors = Colors()) throws {
-        subtitle = Subtitle(index: index, startTimestamp: timestamp, imageData: .init(), numberOfColors: 16)
+        subtitle = Subtitle(index: index, startTimestamp: timestamp, numberOfColors: 16)
         masterPalette = idxPalette
         self.substream = substream
         self.delay = delay
         self.colors = colors
         try readSubFrame(buffer: buffer, offset: offset, nextOffset: nextOffset)
-        try decodeImage()
-        decodePalette()
+        let image = try checkImage()
+        decodePalette(image)
+        subtitle.encodedImage = VobSubImage(rle: image.rle, palette: subtitle.imagePalette ?? [])
     }
 
     // MARK: - Methods
@@ -201,7 +204,7 @@ struct VobSubParser {
                 throw macSubtitleOCRError.invalidVobSubSubpicture(
                     "VobSub control data at offset \(controlOffset! + controlHeaderCopied) starts inside a packet header")
             }
-            subtitle.imageData!.append(contentsOf: buffer[offset ..< offset + rleFragmentSize])
+            rle.append(contentsOf: buffer[offset ..< offset + rleFragmentSize])
             rleLengthFound += rleFragmentSize
             offset += rleFragmentSize
 
@@ -381,14 +384,14 @@ struct VobSubParser {
     ///
     /// With an idx palette each color is the entry its index selects, as in FFmpeg; an entry past
     /// the end of a short palette is black. Without one the colors are the grays `layeredGrays`
-    /// picks for OCR.
-    private func decodePalette() {
+    /// picks for OCR from `image`.
+    private func decodePalette(_ image: (rle: RLEData, decoded: Data?)) {
         let colormap = subtitle.imagePalette ?? colors.colormap
         let alpha = subtitle.imageAlpha ?? colors.alpha
         subtitle.imageAlpha = alpha
 
         let grays = masterPalette == nil
-            ? Self.layeredGrays(image: subtitle.imageData ?? Data(), width: subtitle.imageWidth ?? 0, alpha: alpha)
+            ? Self.layeredGrays(image: image.decoded ?? Data(), width: subtitle.imageWidth ?? 0, alpha: alpha)
             : nil
         var palette = [UInt8](repeating: 0, count: 4 * 4)
         for i in 0 ..< 4 {
@@ -468,14 +471,34 @@ struct VobSubParser {
         return grays
     }
 
-    private func decodeImage() throws {
+    /// The subpicture's bitmap, checked to decode, and decoded only when the palette is worked out from it.
+    ///
+    /// A subpicture that cannot be decoded is dropped while parsing, as it always was, so its pixels can
+    /// wait for OCR. With no idx palette, the grays are picked from the pixels, which are decoded now for
+    /// that, then let go.
+    private func checkImage() throws -> (rle: RLEData, decoded: Data?) {
         let rleData = RLEData(
-            data: subtitle.imageData ?? Data(),
+            data: rle,
             width: subtitle.imageWidth ?? 0,
             height: subtitle.imageHeight ?? 0,
             evenOffset: subtitle.evenOffset ?? 0,
             oddOffset: subtitle.oddOffset ?? 0)
-        subtitle.imageData = try rleData.decodeVobSub()
+        if masterPalette == nil {
+            return try (rleData, rleData.decodeVobSub())
+        }
+        try rleData.validateVobSub()
+        return (rleData, nil)
+    }
+}
+
+/// A VobSub subpicture's bitmap, left encoded until it is read, with the palette its colors resolved to.
+struct VobSubImage: EncodedSubtitleImage {
+    let rle: RLEData
+    let palette: [UInt8]
+
+    /// The bitmap was checked to decode when it was parsed, so this does not fail.
+    func decode() -> DecodedSubtitleImage? {
+        (try? rle.decodeVobSub()).map { DecodedSubtitleImage(indices: $0, palette: palette, numberOfColors: 16) }
     }
 }
 

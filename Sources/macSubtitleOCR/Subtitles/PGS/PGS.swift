@@ -49,7 +49,7 @@ struct PGS {
     }
 
     /// A rectangle within an object.
-    private struct Area {
+    struct Area: Equatable {
         let x: Int
         let y: Int
         let width: Int
@@ -79,8 +79,10 @@ struct PGS {
             print("Found empty PGS buffer, skipping track!")
             return
         }
-        // The subtitle on screen, until a display set takes it down or replaces it.
+        // The subtitle on screen, until a display set takes it down or replaces it, and its pixels once
+        // they have been decoded to compare it with the next display set.
         var showing: Subtitle?
+        var showingImage: DecodedSubtitleImage?
         while offset + pgsHeaderLength <= buffer.count {
             logger.debug("Parsing subtitle at offset: \(offset)")
             let (isComposed, shown) = parseNextSubtitle(buffer, &offset)
@@ -90,6 +92,7 @@ struct PGS {
                 // change nothing on screen.
                 if isComposed {
                     showing = nil
+                    showingImage = nil
                 }
                 continue
             }
@@ -102,7 +105,8 @@ struct PGS {
 
             // Streams send the caption on screen again, typically as an acquisition point, so that a
             // player starting there can show it. The screen does not change, so the caption goes on.
-            if let showing, showing.showsSameImage(as: subtitle) {
+            var image: DecodedSubtitleImage?
+            if let showing, PGS.showsSameImage(subtitle, as: showing, &image, showingImage: &showingImage) {
                 showing.endTimestamp = endTimestamp
                 continue
             }
@@ -110,6 +114,7 @@ struct PGS {
             subtitle.endTimestamp = endTimestamp
             subtitles.append(subtitle)
             showing = subtitle
+            showingImage = image
         }
     }
 
@@ -242,14 +247,7 @@ struct PGS {
             epochObjects[composition.objectID].map { (composition: composition, ods: $0) }
         }
         guard !shown.isEmpty else { return nil }
-        do {
-            return try makeSubtitle(shown, pds, startTimestamp)
-        } catch {
-            // Like an object that fails its size checks, a display set that cannot be decoded shows nothing,
-            // and the rest of the stream is still read.
-            print("Skipping PGS display set at \(startTimestamp) s: \(error)", to: &stderr)
-            return nil
-        }
+        return makeSubtitle(shown, pds, startTimestamp)
     }
 
     /// The largest video, and so the largest object, accepted in either dimension. Blu-ray PGS is at
@@ -291,10 +289,13 @@ struct PGS {
     /// objects the composition does not place within the video, keep the image of the first object alone.
     /// A composition that crops an object shows only that part of it, at the composition position. The
     /// subtitle is forced if any object drawn onto it is.
+    ///
+    /// The objects are not decoded here: the subtitle keeps them, with the palette, encoded until OCR
+    /// reads it. Only its size and place are worked out now, as drawing it would make them.
     private func makeSubtitle(_ shown: [(composition: CompositionObject, ods: ODS)], _ pds: PDS,
-                              _ startTimestamp: TimeInterval?) throws -> Subtitle? {
+                              _ startTimestamp: TimeInterval?) -> Subtitle? {
         if shown.count > 1 {
-            var rects: [DecodedSubtitleFrame.Rect] = []
+            var objects: [PGSImage.Object] = []
             for (composition, object) in shown {
                 guard object.objectWidth > 0, object.objectHeight > 0 else { continue }
                 var area = Area(x: 0, y: 0, width: object.objectWidth, height: object.objectHeight)
@@ -304,52 +305,46 @@ struct PGS {
                 }
                 guard composition.x + area.width <= videoWidth, composition.y + area.height <= videoHeight
                 else { continue }
-                let indices = try object.decodeRLEData()
-                guard indices.count >= object.objectWidth * object.objectHeight else { continue }
-                rects.append(DecodedSubtitleFrame.Rect(
-                    x: composition.x, y: composition.y, width: area.width, height: area.height,
-                    indices: composition.crop == nil ? indices : PGS.crop(indices, width: object.objectWidth, to: area),
-                    palette: pds.palette, isForced: composition.isForced))
+                // An object decodes to every one of its pixels unless it has no data at all.
+                guard object.encodedDataLength > 0 else { continue }
+                objects.append(PGSImage.Object(ods: object, x: composition.x, y: composition.y,
+                                               crop: composition.crop == nil ? nil : area,
+                                               isForced: composition.isForced))
             }
-            if !rects.isEmpty {
-                let subtitle = SubtitleTimeline.composite(rects)
-                subtitle.index = subtitles.count + 1
-                subtitle.startTimestamp = startTimestamp
+            if !objects.isEmpty {
+                // Laid out as `SubtitleTimeline.composite` draws the objects when the image is decoded.
+                let minX = objects.map(\.x).min()!
+                let minY = objects.map(\.y).min()!
+                let subtitle = Subtitle(
+                    index: subtitles.count + 1,
+                    startTimestamp: startTimestamp,
+                    imageXOffset: minX,
+                    imageYOffset: minY,
+                    imageWidth: objects.map { $0.x + $0.width }.max()! - minX,
+                    imageHeight: objects.map { $0.y + $0.height }.max()! - minY,
+                    encodedImage: PGSImage(objects: objects, palette: pds.palette, composited: true))
+                subtitle.isForced = objects.contains(where: \.isForced)
                 return subtitle
             }
         }
 
         let (position, ods) = shown[0]
-        let subtitle: Subtitle
+        var area: Area?
         if let crop = position.crop {
-            guard let area = visibleArea(of: ods, croppedTo: crop) else { return nil }
-            var indices = try ods.decodeRLEData()
-            let size = ods.objectWidth * ods.objectHeight
-            if indices.count < size {
-                indices.append(Data(count: size - indices.count)) // Index 0 is transparent.
-            }
-            subtitle = Subtitle(
-                index: subtitles.count + 1,
-                startTimestamp: startTimestamp,
-                imageXOffset: position.x,
-                imageYOffset: position.y,
-                imageWidth: area.width,
-                imageHeight: area.height,
-                imageData: PGS.crop(indices, width: ods.objectWidth, to: area),
-                imagePalette: pds.palette,
-                numberOfColors: 256)
-        } else {
-            subtitle = try Subtitle(
-                index: subtitles.count + 1,
-                startTimestamp: startTimestamp,
-                imageXOffset: position.x,
-                imageYOffset: position.y,
-                imageWidth: ods.objectWidth,
-                imageHeight: ods.objectHeight,
-                imageData: ods.decodeRLEData(),
-                imagePalette: pds.palette,
-                numberOfColors: 256)
+            guard let visible = visibleArea(of: ods, croppedTo: crop) else { return nil }
+            area = visible
         }
+        let object = PGSImage.Object(ods: ods, x: position.x, y: position.y, crop: area, isForced: position.isForced)
+        let subtitle = Subtitle(
+            index: subtitles.count + 1,
+            startTimestamp: startTimestamp,
+            imageXOffset: position.x,
+            imageYOffset: position.y,
+            imageWidth: object.width,
+            imageHeight: object.height,
+            imagePalette: pds.palette,
+            numberOfColors: 256,
+            encodedImage: PGSImage(objects: [object], palette: pds.palette, composited: false))
         subtitle.isForced = position.isForced
         return subtitle
     }
@@ -371,7 +366,7 @@ struct PGS {
 
     /// Copies `area` out of the palette indices of an object `width` pixels wide, which must hold every
     /// line of the area.
-    private static func crop(_ indices: Data, width: Int, to area: Area) -> Data {
+    static func crop(_ indices: Data, width: Int, to area: Area) -> Data {
         var cropped = Data(capacity: area.width * area.height)
         for line in area.y ..< area.y + area.height {
             let start = indices.startIndex + line * width + area.x
@@ -439,25 +434,39 @@ struct PGS {
     }
 }
 
-private extension Subtitle {
-    /// Whether `other` draws the same pixels in the same place, so that showing it changes nothing.
+extension PGS {
+    /// Whether `next` draws the same pixels in the same place as `showing`, so that showing it changes
+    /// nothing.
     ///
     /// Only the colors the pixels show count, as in the images FFmpeg's frames are composited into, so a
     /// palette update changing colors no pixel uses leaves the caption as it is, and one changing the
     /// colors on screen, such as a step of a fade, shows a new image.
-    func showsSameImage(as other: Subtitle) -> Bool {
-        guard imageXOffset == other.imageXOffset, imageYOffset == other.imageYOffset,
-              imageWidth == other.imageWidth, imageHeight == other.imageHeight
+    ///
+    /// The same objects shown with the same palette draw the same pixels, which settles the usual case, a
+    /// display set sent again, without decoding. Otherwise both images are decoded to compare them, and
+    /// kept in `image` and `showingImage` so that neither is decoded more than once here.
+    fileprivate static func showsSameImage(_ next: Subtitle, as showing: Subtitle,
+                                           _ image: inout DecodedSubtitleImage?,
+                                           showingImage: inout DecodedSubtitleImage?) -> Bool {
+        guard showing.imageXOffset == next.imageXOffset, showing.imageYOffset == next.imageYOffset,
+              showing.imageWidth == next.imageWidth, showing.imageHeight == next.imageHeight
         else { return false }
-        if imagePalette == other.imagePalette, imageData == other.imageData {
+        if let encoded = next.encodedImage as? PGSImage, let shownEncoded = showing.encodedImage as? PGSImage,
+           encoded == shownEncoded {
             return true
         }
-        guard let data = imageData, let otherData = other.imageData, data.count == otherData.count,
-              let palette = imagePalette, let otherPalette = other.imagePalette
-        else { return false }
-        let colors = Subtitle.shownColors(palette)
-        let otherColors = Subtitle.shownColors(otherPalette)
-        return zip(data, otherData).allSatisfy { colors[Int($0)] == otherColors[Int($1)] }
+        if showingImage == nil {
+            showingImage = showing.decodedImage()
+        }
+        image = next.decodedImage()
+        guard let image, let showingImage else { return false }
+        if image.palette == showingImage.palette, image.indices == showingImage.indices {
+            return true
+        }
+        guard image.indices.count == showingImage.indices.count else { return false }
+        let colors = shownColors(image.palette)
+        let otherColors = shownColors(showingImage.palette)
+        return zip(image.indices, showingImage.indices).allSatisfy { colors[Int($0)] == otherColors[Int($1)] }
     }
 
     /// The RGBA color each of the 256 palette indices shows, with every fully transparent color, and any
@@ -467,5 +476,68 @@ private extension Subtitle {
             guard index * 4 + 3 < palette.count, palette[index * 4 + 3] != 0 else { return 0 }
             return palette[index * 4 ..< index * 4 + 4].reduce(0) { $0 << 8 | UInt32($1) }
         }
+    }
+}
+
+/// The bitmap of a PGS display set, left encoded until it is read: the objects its composition shows, as
+/// they were defined and placed when it was shown, and the palette it was shown with.
+///
+/// Objects and palettes persist through an epoch and are replaced by later display sets, so the image
+/// holds its own copies of those in effect when it was shown rather than looking them up when decoded.
+struct PGSImage: EncodedSubtitleImage, Equatable {
+    /// One object of the display set and where its composition places it.
+    struct Object: Equatable {
+        let ods: ODS
+        let x: Int
+        let y: Int
+        /// The part of the object shown, when the composition crops it.
+        let crop: PGS.Area?
+        let isForced: Bool
+
+        var width: Int {
+            crop?.width ?? ods.objectWidth
+        }
+
+        var height: Int {
+            crop?.height ?? ods.objectHeight
+        }
+
+        /// The palette indices of the part of the object shown.
+        ///
+        /// The decoder only throws when the object's size overflows, which its 16 bit dimensions cannot.
+        func indices() -> Data? {
+            guard var indices = try? ods.decodeRLEData() else { return nil }
+            guard let crop else { return indices }
+            let size = ods.objectWidth * ods.objectHeight
+            if indices.count < size {
+                indices.append(Data(count: size - indices.count)) // Index 0 is transparent.
+            }
+            return PGS.crop(indices, width: ods.objectWidth, to: crop)
+        }
+    }
+
+    let objects: [Object]
+    let palette: [UInt8]
+    /// Whether the objects are drawn onto one image at their positions, rather than one object shown alone.
+    let composited: Bool
+
+    func decode() -> DecodedSubtitleImage? {
+        guard composited else {
+            return objects.first?.indices().map {
+                DecodedSubtitleImage(indices: $0, palette: palette, numberOfColors: 256)
+            }
+        }
+        var rects: [DecodedSubtitleFrame.Rect] = []
+        for object in objects {
+            guard let indices = object.indices() else { return nil }
+            rects.append(DecodedSubtitleFrame.Rect(x: object.x, y: object.y, width: object.width,
+                                                   height: object.height, indices: indices, palette: palette,
+                                                   isForced: object.isForced))
+        }
+        let composite = SubtitleTimeline.composite(rects)
+        guard let indices = composite.imageData, let palette = composite.imagePalette,
+              let numberOfColors = composite.numberOfColors
+        else { return nil }
+        return DecodedSubtitleImage(indices: indices, palette: palette, numberOfColors: numberOfColors)
     }
 }
