@@ -29,7 +29,10 @@ struct Options: ParsableArguments {
             help: ArgumentHelp("Comma-separated list of custom words to recognize", valueName: "w"))
     var customWords: String?
 
-    @Flag(name: [.customShort("i"), .long], help: "Invert images before OCR")
+    /// Images are inverted before OCR by default, so the usually light subtitle text reads as dark ink on a
+    /// light background. Despite its name, this flag turns that inversion off.
+    @Flag(name: [.customShort("i"), .long],
+          help: "Don't invert images before OCR (they are inverted by default)")
     var invert = false
 
     @Flag(name: [.customShort("s"), .long], help: "Save extracted subtitle images to disk")
