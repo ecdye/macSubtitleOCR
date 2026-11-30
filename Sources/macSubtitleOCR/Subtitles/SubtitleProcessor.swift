@@ -11,7 +11,7 @@ import Foundation
 import UniformTypeIdentifiers
 import Vision
 
-private typealias TextRecognizer = @Sendable (CGImage) async -> (String, [SubtitleLine])
+typealias TextRecognizer = @Sendable (CGImage) async -> (String, [SubtitleLine])
 
 /// A subtitle image as the recognizer is given it, and how its pixels relate to the subtitle's.
 struct PreparedImage {
@@ -172,28 +172,24 @@ struct SubtitleProcessor {
         self.maxConcurrentTasks = maxConcurrentTasks
     }
 
+    /// Recognizes every subtitle of the track, at most `maxConcurrentTasks` at a time.
+    ///
+    /// The CLI instead runs every track's subtitles through one `TrackPool`, with `recognize` and `result`.
     func process() async throws -> macSubtitleOCRResult {
         let accumulator = SubtitleAccumulator()
-        let taskInputs = subtitles.map(OCRSubtitleTaskInput.init)
         let recognizer = makeTextRecognizer()
-
-        // Keep at most `maxConcurrentTasks` subtitles in flight by refilling the group as tasks finish.
-        // Adding every subtitle up front and gating on a semaphore leaves the surplus tasks spinning on
-        // the cooperative thread pool, which starves the continuations Vision needs to complete a request.
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            var pending = taskInputs.makeIterator()
-
-            for _ in 0 ..< maxConcurrentTasks {
-                guard let taskInput = pending.next() else { break }
-                group.addTask { await recognize(taskInput, into: accumulator, using: recognizer) }
-            }
-
-            while try await group.next() != nil {
-                guard let taskInput = pending.next() else { continue }
-                group.addTask { await recognize(taskInput, into: accumulator, using: recognizer) }
-            }
+        let track = PoolTrack(number: trackNumber) { [self] in
+            OpenedTrack(items: subtitles,
+                        process: { await recognize($0, into: accumulator, using: recognizer) },
+                        finish: {})
         }
+        await TrackPool.run([track], maxConcurrentTasks: maxConcurrentTasks) { _, _ in }
+        return await result(from: accumulator)
+    }
 
+    /// The track's result once every subtitle has been recognized into `accumulator`, naming any subtitle
+    /// that came back with no text.
+    func result(from accumulator: SubtitleAccumulator) async -> macSubtitleOCRResult {
         let recognized = await accumulator.subtitles
         reportSubtitlesWithoutText(in: recognized)
 
@@ -216,8 +212,11 @@ struct SubtitleProcessor {
         print("Track \(trackNumber): \(blank.count) of \(subtitles.count) subtitles produced no text", to: &stderr)
     }
 
-    private func recognize(_ taskInput: OCRSubtitleTaskInput, into accumulator: SubtitleAccumulator,
-                           using recognizer: TextRecognizer) async {
+    /// Recognizes `subtitle`, one of the track's, into `accumulator` with a recognizer from
+    /// `makeTextRecognizer()`.
+    func recognize(_ subtitle: Subtitle, into accumulator: SubtitleAccumulator,
+                   using recognizer: TextRecognizer) async {
+        let taskInput = OCRSubtitleTaskInput(subtitle)
         let subIndex = taskInput.index
 
         guard let subImage = taskInput.makeImage(invert: invert) else {
@@ -286,7 +285,8 @@ struct SubtitleProcessor {
         return readings.filter { seen.insert($0).inserted }
     }
 
-    /// Builds the text recognizer shared by every subtitle in the track.
+    /// Builds the text recognizer shared by every subtitle in the track, and by the other tracks
+    /// recognized in the same languages.
     ///
     /// Vision builds its recognition engine while performing a request, so creating a request per image
     /// makes it build a fresh engine per image. Those constructions are not thread safe and corrupt each
@@ -307,7 +307,7 @@ struct SubtitleProcessor {
     /// a line read upside down is read again on its own, cropped from the prepared image and declared
     /// upside down. Starting from the other way up, the recognizer's decision lands on the line as drawn.
     /// The lines are then put in reading order by position; `assemble` says why.
-    private func makeTextRecognizer() -> TextRecognizer {
+    func makeTextRecognizer() -> TextRecognizer {
         if !forceOldAPI, #available(macOS 15.0, *) {
             let request = createRecognizeTextRequest(usingLanguageCorrection: !disableLanguageCorrection)
             let uncorrected = disableLanguageCorrection

@@ -87,16 +87,15 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
     private func processInternalDecoder(_ requested: String,
                                         writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
-        var failedTracks: [Int] = []
+        let context = TrackContext(fileHandler)
+        let tracks: [PoolTrack<Subtitle>]
 
         switch try macSubtitleOCRInput(path: input, hint: Self.ffmpegHint) {
         case let .vobSub(subURL, idxURL):
             let sub = try VobSub(subURL, idxURL)
             // Each stream of the idx, usually one per language, is its own track, numbered by its index.
-            for track in sub.tracks {
-                await processTrack(track.index, languages: languages(requested, adding: track.language,
-                                                                     track: track.index),
-                                   writingTo: fileHandler, failedTracks: &failedTracks) {
+            tracks = sub.tracks.map { track in
+                poolTrack(track.index, requested, adding: track.language, writingTo: context) {
                     if let failure = track.failure {
                         throw macSubtitleOCRError.invalidInputFile(failure)
                     }
@@ -112,11 +111,9 @@ struct macSubtitleOCR: AsyncParsableCommand {
                 throw macSubtitleOCRError.invalidInputFile(
                     "No PGS or VobSub subtitle tracks found, the file has \(detail)\(Self.ffmpegHint)")
             }
-            for track in mkvStream.tracks {
+            tracks = mkvStream.tracks.map { track in
                 logger.debug("Found subtitle track: \(track.trackNumber), Codec: \(track.codecID)")
-                await processTrack(track.trackNumber, languages: languages(requested, adding: track.language,
-                                                                           track: track.trackNumber),
-                                   writingTo: fileHandler, failedTracks: &failedTracks) {
+                return poolTrack(track.trackNumber, requested, adding: track.language, writingTo: context) {
                     if experimentalOptions.saveSubtitleFile {
                         try mkvStream.saveSubtitleTrackData(track,
                                                             outputDirectory: URL(fileURLWithPath: outputDirectory))
@@ -127,11 +124,10 @@ struct macSubtitleOCR: AsyncParsableCommand {
         case let .pgs(url):
             // Open the PGS data stream
             let PGS = try PGS(url, forcedOnly: options.forcedOnly)
-            await processTrack(0, languages: requested, writingTo: fileHandler,
-                               failedTracks: &failedTracks) { PGS.subtitles }
+            tracks = [poolTrack(0, requested, adding: nil, writingTo: context) { PGS.subtitles }]
         }
 
-        return failedTracks
+        return await processTracks(tracks)
     }
 
     /// Points at the FFmpeg decoder when the internal one cannot read an input, if this build has it.
@@ -146,7 +142,6 @@ struct macSubtitleOCR: AsyncParsableCommand {
     #if FFMPEG
     private func processFFmpegDecoder(_ requested: String,
                                       writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
-        var failedTracks: [Int] = []
         // A bare VobSub .sub is a plain MPEG-PS stream: FFmpeg only gets the palette and frame size when
         // it opens the .idx, and without them it guesses a palette that turns filled glyphs hollow.
         var ffmpegInput = input
@@ -160,21 +155,21 @@ struct macSubtitleOCR: AsyncParsableCommand {
             // As the internal decoder passes over a track with no forced subtitles, not failing the run.
             if options.forcedOnly, ffmpeg.bitmapStreamCount > 0 {
                 print("No forced subtitles found in \(input), skipping it...", to: &stderr)
-                return failedTracks
+                return []
             }
             throw macSubtitleOCRError.invalidInputFile("No bitmap subtitles found in \(input)")
         }
 
         // Numbered and given their language as the internal decoder does, so either decoder writes the
         // same files for the same input.
-        for track in ffmpeg.tracks {
-            logger.debug("Processing subtitle track: \(track.number)")
-            await processTrack(track.number, languages: languages(requested, adding: track.language,
-                                                                  track: track.number),
-                               writingTo: fileHandler, failedTracks: &failedTracks) { track.subtitles }
+        let context = TrackContext(fileHandler)
+        let tracks = ffmpeg.tracks.map { track in
+            poolTrack(track.number, requested, adding: track.language, writingTo: context) {
+                logger.debug("Processing subtitle track: \(track.number)")
+                return track.subtitles
+            }
         }
-
-        return failedTracks
+        return await processTracks(tracks)
     }
     #endif
 
@@ -239,50 +234,90 @@ struct macSubtitleOCR: AsyncParsableCommand {
         return languages.joined(separator: ",")
     }
 
-    /// Decodes, recognizes and writes one track, adding its number to `failedTracks` if any step fails.
+    /// Recognizes the subtitles of every track in one pool of `--max-threads` tasks, returning the numbers
+    /// of the tracks that failed.
     ///
-    /// The track's SRT, and its JSON when asked for, are written as soon as it is done, so a later track
-    /// that fails, or a run that is stopped, does not lose it. A track that fails is reported on stderr and
-    /// the other tracks are processed all the same. With `--forced-only`, only the track's forced subtitles
-    /// are recognized, and a track with none is passed over.
-    private func processTrack(_ trackNumber: Int, languages: String, writingTo fileHandler: macSubtitleOCRFileHandler,
-                              failedTracks: inout [Int], decode: () throws -> [Subtitle]) async {
-        do {
+    /// Each track's SRT, and its JSON when asked for, are written as soon as its own subtitles are done, so
+    /// a later track that fails, or a run that is stopped, does not lose it. A track that fails is reported
+    /// on stderr and the other tracks are processed all the same.
+    private func processTracks(_ tracks: [PoolTrack<Subtitle>]) async -> [Int] {
+        var failedTracks: [Int] = []
+        await TrackPool.run(tracks, maxConcurrentTasks: options.maxThreads) { trackNumber, error in
+            let message = (error as? macSubtitleOCRError)?.description ?? error.localizedDescription
+            print("Error: track \(trackNumber) failed: \(message), skipping it...", to: &stderr)
+            failedTracks.append(trackNumber)
+        }
+        return failedTracks
+    }
+
+    /// One track for `processTracks`, recognized in `requested` and its own language, `trackLanguage`.
+    ///
+    /// `decode` reads the track's subtitles, their bitmaps still encoded, once the pool reaches the track.
+    /// With `--forced-only`, only the track's forced subtitles are recognized, and a track with none is
+    /// passed over.
+    private func poolTrack(_ trackNumber: Int, _ requested: String, adding trackLanguage: String?,
+                           writingTo context: TrackContext,
+                           decode: @escaping () throws -> [Subtitle]) -> PoolTrack<Subtitle> {
+        PoolTrack(number: trackNumber) {
+            let languages = languages(requested, adding: trackLanguage, track: trackNumber)
             var subtitles = try decode()
             if options.forcedOnly {
                 subtitles = subtitles.forcedSubtitles()
                 guard !subtitles.isEmpty else {
                     print("Track \(trackNumber) has no forced subtitles, skipping it...", to: &stderr)
-                    return
+                    return nil
                 }
             }
-            var result = try await processSubtitle(subtitles, trackNumber: trackNumber, languages: languages)
-            result.forcedIndices = Set(subtitles.filter(\.isForced).map(\.index))
-            try autoreleasepool {
-                try fileHandler.saveSRTFile(for: result)
-                if options.json {
-                    try fileHandler.saveJSONFile(for: result)
-                }
-            }
-        } catch {
-            let message = (error as? macSubtitleOCRError)?.description ?? error.localizedDescription
-            print("Error: track \(trackNumber) failed: \(message), skipping it...", to: &stderr)
-            failedTracks.append(trackNumber)
+            let forcedIndices = Set(subtitles.filter(\.isForced).map(\.index))
+            let processor = createSubtitleProcessor(trackNumber, languages)
+            let recognizer = context.recognizer(for: languages, from: processor)
+            let accumulator = SubtitleAccumulator()
+            return OpenedTrack(items: subtitles,
+                               process: { await processor.recognize($0, into: accumulator, using: recognizer) },
+                               finish: {
+                                   var result = await processor.result(from: accumulator)
+                                   result.forcedIndices = forcedIndices
+                                   try autoreleasepool {
+                                       try context.fileHandler.saveSRTFile(for: result)
+                                       if options.json {
+                                           try context.fileHandler.saveJSONFile(for: result)
+                                       }
+                                   }
+                               })
         }
     }
 
-    private func processSubtitle(_ subtitles: [Subtitle], trackNumber: Int,
-                                 languages: String) async throws -> macSubtitleOCRResult {
-        let processor = createSubtitleProcessor(subtitles, trackNumber, languages)
-        return try await processor.process()
-    }
-
-    private func createSubtitleProcessor(_ subtitles: [Subtitle], _ trackNumber: Int,
-                                         _ languages: String) -> SubtitleProcessor {
-        SubtitleProcessor(for: subtitles, from: trackNumber,
+    /// The subtitles are given to the processor one at a time, by `TrackPool`, rather than up front.
+    private func createSubtitleProcessor(_ trackNumber: Int, _ languages: String) -> SubtitleProcessor {
+        SubtitleProcessor(for: [], from: trackNumber,
                           withOptions: options.invert, options.saveImages, languages,
                           options.customWords?.split(separator: ",").map(String.init), experimentalOptions.fastMode,
                           experimentalOptions.disableLanguageCorrection, options.disableICorrection,
                           experimentalOptions.forceOldAPI, outputDirectory, options.maxThreads)
+    }
+}
+
+/// What every track of one run shares: where its files are written, and the text recognizers.
+///
+/// Only the pool's own task opens tracks, so the recognizers are never reached from two at once.
+private final class TrackContext {
+    let fileHandler: macSubtitleOCRFileHandler
+    private var recognizers: [String: TextRecognizer] = [:]
+
+    init(_ fileHandler: macSubtitleOCRFileHandler) {
+        self.fileHandler = fileHandler
+    }
+
+    /// The recognizer for tracks recognized in `languages`, made by `processor` for the first of them.
+    ///
+    /// Tracks in the same languages share one, as the subtitles of one track do, rather than each building
+    /// its own recognition engine while another track's is still in use. See `makeTextRecognizer()`.
+    func recognizer(for languages: String, from processor: SubtitleProcessor) -> TextRecognizer {
+        if let recognizer = recognizers[languages] {
+            return recognizer
+        }
+        let recognizer = processor.makeTextRecognizer()
+        recognizers[languages] = recognizer
+        return recognizer
     }
 }
