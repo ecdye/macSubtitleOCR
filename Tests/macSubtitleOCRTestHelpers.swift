@@ -84,3 +84,10 @@ func renderedSubtitle(_ text: String, index: Int, font fontName: String = "Helve
                     imagePalette: palette,
                     numberOfColors: 256)
 }
+
+extension Subtitle {
+    /// The subtitle as OCR hands it back once `text` has been read from it, as `SRT` writes it.
+    func recognized(as text: String) -> Subtitle {
+        Subtitle(index: index, text: text, startTimestamp: startTimestamp, endTimestamp: endTimestamp)
+    }
+}

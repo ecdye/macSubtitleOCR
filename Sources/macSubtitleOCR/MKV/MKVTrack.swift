@@ -25,7 +25,7 @@ struct MKVTrack {
     /// With `forcedOnly`, a PGS display set shows only its forced objects, unless the track itself is forced,
     /// when it is decoded whole. Every subtitle of a forced track is forced.
     func subtitles(forcedOnly: Bool = false) throws -> [Subtitle] {
-        let subtitles = try trackData.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+        var subtitles = try trackData.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             if codecID == "S_HDMV/PGS" {
                 try PGS(buffer, forcedOnly: forcedOnly && !isForced).subtitles
             } else {
@@ -33,29 +33,26 @@ struct MKVTrack {
             }
         }
         if isForced {
-            for subtitle in subtitles {
-                subtitle.isForced = true
-            }
+            subtitles = subtitles.map { $0.forced() }
         }
-        applyBlockDurations(to: subtitles)
-        return subtitles
+        return applyingBlockDurations(to: subtitles)
     }
 
-    /// Gives each subtitle with no end time from its stream the end its block's BlockDuration sets, if the
-    /// block has one. An end time from the stream is always kept.
+    /// The subtitles, each with no end time from its stream given the end its block's BlockDuration sets, if
+    /// the block has one. An end time from the stream is always kept.
     ///
     /// A subtitle belongs to the last block at or before its start: a VobSub start command may delay the
     /// start past the block's time. As in FFmpeg, which turns the duration into the end display time of a
     /// subtitle its decoder gave none, the end is counted from the block's time. An end that does not come
     /// after the subtitle's start is not used.
-    func applyBlockDurations(to subtitles: [Subtitle]) {
+    func applyingBlockDurations(to subtitles: [Subtitle]) -> [Subtitle] {
         let blocks = blockTimes.enumerated()
             .sorted { ($0.element.start, $0.offset) < ($1.element.start, $1.offset) }
             .map(\.element)
-        guard blocks.contains(where: { $0.duration != nil }) else { return }
+        guard blocks.contains(where: { $0.duration != nil }) else { return subtitles }
 
-        for subtitle in subtitles where subtitle.endTimestamp == nil {
-            guard let start = subtitle.startTimestamp else { continue }
+        return subtitles.map { subtitle in
+            guard subtitle.endTimestamp == nil, let start = subtitle.startTimestamp else { return subtitle }
             let latest = start + MKVBlockTime.tolerance
             var low = 0
             var high = blocks.count
@@ -67,11 +64,9 @@ struct MKVTrack {
                     high = middle
                 }
             }
-            guard low > 0, let duration = blocks[low - 1].duration else { continue }
+            guard low > 0, let duration = blocks[low - 1].duration else { return subtitle }
             let end = blocks[low - 1].start + duration
-            if end.isFinite, end > start {
-                subtitle.endTimestamp = end
-            }
+            return end.isFinite && end > start ? subtitle.ending(at: end) : subtitle
         }
     }
 }

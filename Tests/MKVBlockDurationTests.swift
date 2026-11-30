@@ -176,8 +176,7 @@ func vobSubOpenEndTakesTheBlockDuration(place: BlockDurationPlace) throws {
 func vobSubOpenEndGetsTheBlockDurationInSRT() throws {
     let path = try syntheticMKV([openEnded(at: 1000)])
     defer { try? FileManager.default.removeItem(atPath: path) }
-    let subtitles = try #require(try decodedTracks(path)[Int(vobSubTrack)])
-    subtitles[0].text = "Hello"
+    let subtitles = try #require(try decodedTracks(path)[Int(vobSubTrack)]).map { $0.recognized(as: "Hello") }
     let url = URL.temporaryDirectory.appendingPathComponent("macSubtitleOCRTests-\(UUID().uuidString).srt")
     defer { try? FileManager.default.removeItem(at: url) }
     try SRT(subtitles: subtitles).write(toFileAt: url)
@@ -295,10 +294,8 @@ func pgsLastCaptionWithoutClearTakesTheBlockDuration() throws {
     let open = Subtitle(index: 1, startTimestamp: 1)
     let closed = Subtitle(index: 2, startTimestamp: 4, endTimestamp: 4.5)
     let unstarted = Subtitle(index: 3)
-    track.applyBlockDurations(to: [open, closed, unstarted])
-    #expect(open.endTimestamp == 3)
-    #expect(closed.endTimestamp == 4.5)
-    #expect(unstarted.endTimestamp == nil)
+    let ended = track.applyingBlockDurations(to: [open, closed, unstarted])
+    #expect(ended.map(\.endTimestamp) == [3, 4.5, nil])
 }
 
 @Test func blockDurationMatchesAStartRoundedJustBeforeItsBlock() {
@@ -306,9 +303,8 @@ func pgsLastCaptionWithoutClearTakesTheBlockDuration() throws {
                          blockTimes: [MKVBlockTime(start: 1, duration: 2)])
     let rounded = Subtitle(index: 1, startTimestamp: 0.9995)
     let early = Subtitle(index: 2, startTimestamp: 0.99)
-    track.applyBlockDurations(to: [rounded, early])
-    #expect(rounded.endTimestamp == 3)
-    #expect(early.endTimestamp == nil)
+    let ended = track.applyingBlockDurations(to: [rounded, early])
+    #expect(ended.map(\.endTimestamp) == [3, nil])
 }
 
 @Test(.timeLimit(.minutes(1)))

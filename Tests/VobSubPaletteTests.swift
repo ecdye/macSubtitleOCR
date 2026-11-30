@@ -34,6 +34,11 @@ private func palettes(_ subtitles: [Subtitle]) -> [[UInt8]?] {
     subtitles.map(\.imagePalette)
 }
 
+/// The alpha of each of the subtitle's four colors, as the set contrast command gives it, from 0 to 15.
+private func alpha(_ subtitle: Subtitle) -> [UInt8]? {
+    subtitle.imagePalette.map { palette in (0 ..< 4).map { palette[4 * $0 + 3] / 0x11 } }
+}
+
 // MARK: - Parsing the idx palette
 
 @Test func vobSubIDXWithoutPaletteHasNone() throws {
@@ -72,11 +77,10 @@ private func palettes(_ subtitles: [Subtitle]) -> [[UInt8]?] {
     #expect(subtitles.count == 26)
     for (subtitle, original) in zip(subtitles, colored) {
         let palette = try #require(subtitle.imagePalette)
-        let alpha = try #require(subtitle.imageAlpha)
         #expect(palette.count == 16)
         for i in 0 ..< 4 {
             #expect(palette[4 * i] == palette[4 * i + 1] && palette[4 * i] == palette[4 * i + 2])
-            #expect(palette[4 * i + 3] == alpha[i] * 0x11)
+            #expect(palette[4 * i + 3] == original.imagePalette?[4 * i + 3])
         }
         // Sintel's text is white inside a black outline, and the grays draw it the same way.
         #expect(palette[4] == 0xFF && original.imagePalette?[4 ..< 7] == [0xFF, 0xFF, 0xFF])
@@ -210,7 +214,7 @@ func vobSubWithoutPaletteOrAlphaCommandReusesThePreviousOnes(commands: [UInt8]) 
     #expect(subtitles.count == 2)
     #expect(subtitles[0].imagePalette == colorPalette)
     #expect(subtitles[1].imagePalette == colorPalette)
-    #expect(subtitles[1].imageAlpha == [0, 15, 15, 15])
+    #expect(alpha(subtitles[1]) == [0, 15, 15, 15])
 }
 
 @Test func vobSubColorMapAndAlphaCarryOverSeparately() throws {
@@ -241,7 +245,7 @@ func vobSubWithoutPaletteOrAlphaCommandReusesThePreviousOnes(commands: [UInt8]) 
     let packs = [pack(commands: [0x01, 0x03, 0x32, 0x10]), pack(commands: [0x01])]
     let noAlpha = try packs.flatMap(\.self).withUnsafeBytes { try VobSub($0, idx(for: packs, palette: palette)) }
     for subtitle in noAlpha.subtitles {
-        #expect(subtitle.imageAlpha == [0, 0, 0, 0])
+        #expect(alpha(subtitle) == [0, 0, 0, 0])
         #expect(subtitle.imagePalette?.enumerated().allSatisfy { $0.offset % 4 != 3 || $0.element == 0 } == true)
         // Nothing shows, so OCR has nothing to read, as when FFmpeg drops the subpicture.
         #expect(try #require(subtitle.makeImageSource()).createImage(false) == nil)
@@ -304,7 +308,7 @@ func vobSubImageUsesTheColorsWhenItsSequenceEnds(sequences: [[UInt8]], image: [U
     #expect(subtitles.count == 3)
     #expect(subtitles[1].imagePalette == colorPalette)
     #expect(subtitles[2].imagePalette == fadedPalette)
-    #expect(subtitles[2].imageAlpha == [0, 0, 15, 0])
+    #expect(alpha(subtitles[2]) == [0, 0, 15, 0])
 }
 
 #if FFMPEG

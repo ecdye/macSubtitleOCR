@@ -29,55 +29,52 @@ struct DecodedSubtitleImage: Equatable {
     let numberOfColors: Int
 }
 
-/// Subtitle instances are no longer shared across OCR tasks; they are only moved
-/// between isolated contexts when collecting final results.
-final class Subtitle: @unchecked Sendable {
-    var index: Int
-    var text: String?
-    var startTimestamp: TimeInterval?
-    var imageXOffset: Int?
-    var imageYOffset: Int?
-    var imageWidth: Int?
-    var imageHeight: Int?
-    var imageAlpha: [UInt8]?
-    var endTimestamp: TimeInterval?
-    var evenOffset: Int?
-    var oddOffset: Int?
+/// One subtitle: when it is shown and its bitmap, or, once read, its text.
+///
+/// A subtitle is a value that never changes once it is made, so it is safe to share between the tasks that
+/// read a track. Whatever a decoder works out along the way, such as the line offsets of a VobSub bitmap, stays
+/// with the decoder, and a decoder that learns more of a subtitle later, such as its end time, makes a new one.
+struct Subtitle: Sendable {
+    let index: Int
+    let text: String?
+    let startTimestamp: TimeInterval?
+    let imageXOffset: Int?
+    let imageYOffset: Int?
+    let imageWidth: Int?
+    let imageHeight: Int?
+    let endTimestamp: TimeInterval?
     /// Whether the stream marks the subtitle as forced: one to show even with subtitles turned off, such as
     /// a translation of a sign or of dialogue in another language. A PGS display set is forced if any object
     /// it shows is, a VobSub subpicture if it has the forced display command, and every subtitle of a
     /// Matroska track with FlagForced set.
-    var isForced = false
+    let isForced: Bool
     /// The bitmap still encoded, when its pixels are decoded only as they are read. The image properties
-    /// set directly take precedence over it.
-    var encodedImage: (any EncodedSubtitleImage)?
+    /// given directly take precedence over it.
+    let encodedImage: (any EncodedSubtitleImage)?
 
-    private var storedImageData: Data?
-    private var storedImagePalette: [UInt8]?
-    private var storedNumberOfColors: Int?
+    private let storedImageData: Data?
+    private let storedImagePalette: [UInt8]?
+    private let storedNumberOfColors: Int?
 
     /// The palette indices, one per pixel. A subtitle with an encoded image decodes it on each read.
     var imageData: Data? {
-        get { storedImageData ?? encodedImage?.decode()?.indices }
-        set { storedImageData = newValue }
+        storedImageData ?? encodedImage?.decode()?.indices
     }
 
-    /// The RGBA palette the image indexes. A subtitle with an encoded image whose palette is not set
+    /// The RGBA palette the image indexes. A subtitle with an encoded image whose palette is not given
     /// directly decodes it on each read.
     var imagePalette: [UInt8]? {
-        get { storedImagePalette ?? encodedImage?.decode()?.palette }
-        set { storedImagePalette = newValue }
+        storedImagePalette ?? encodedImage?.decode()?.palette
     }
 
     var numberOfColors: Int? {
-        get { storedNumberOfColors ?? encodedImage?.decode()?.numberOfColors }
-        set { storedNumberOfColors = newValue }
+        storedNumberOfColors ?? encodedImage?.decode()?.numberOfColors
     }
 
     init(index: Int, text: String? = nil, startTimestamp: TimeInterval? = nil, endTimestamp: TimeInterval? = nil,
          imageXOffset: Int? = nil, imageYOffset: Int? = nil, imageWidth: Int? = nil, imageHeight: Int? = nil,
-         imageData: Data? = nil, imagePalette: [UInt8]? = nil, imageAlpha: [UInt8]? = nil, numberOfColors: Int? = nil,
-         evenOffset: Int? = nil, oddOffset: Int? = nil, encodedImage: (any EncodedSubtitleImage)? = nil) {
+         imageData: Data? = nil, imagePalette: [UInt8]? = nil, numberOfColors: Int? = nil, isForced: Bool = false,
+         encodedImage: (any EncodedSubtitleImage)? = nil) {
         self.index = index
         self.text = text
         self.startTimestamp = startTimestamp
@@ -88,11 +85,31 @@ final class Subtitle: @unchecked Sendable {
         self.imageHeight = imageHeight
         storedImageData = imageData
         storedImagePalette = imagePalette
-        self.imageAlpha = imageAlpha
         storedNumberOfColors = numberOfColors
-        self.evenOffset = evenOffset
-        self.oddOffset = oddOffset
+        self.isForced = isForced
         self.encodedImage = encodedImage
+    }
+
+    /// The subtitle numbered `index` instead.
+    func numbered(_ index: Int) -> Subtitle {
+        copy(index: index, endTimestamp: endTimestamp, isForced: isForced)
+    }
+
+    /// The subtitle ending at `endTimestamp` instead, or with no known end when it is nil.
+    func ending(at endTimestamp: TimeInterval?) -> Subtitle {
+        copy(index: index, endTimestamp: endTimestamp, isForced: isForced)
+    }
+
+    /// The subtitle marked as forced.
+    func forced() -> Subtitle {
+        copy(index: index, endTimestamp: endTimestamp, isForced: true)
+    }
+
+    private func copy(index: Int, endTimestamp: TimeInterval?, isForced: Bool) -> Subtitle {
+        Subtitle(index: index, text: text, startTimestamp: startTimestamp, endTimestamp: endTimestamp,
+                 imageXOffset: imageXOffset, imageYOffset: imageYOffset, imageWidth: imageWidth,
+                 imageHeight: imageHeight, imageData: storedImageData, imagePalette: storedImagePalette,
+                 numberOfColors: storedNumberOfColors, isForced: isForced, encodedImage: encodedImage)
     }
 
     // MARK: - Functions
@@ -262,10 +279,6 @@ extension [Subtitle] {
     /// short by one of them when the SRT is written, as with FFmpeg's `forced_subs_only` for VobSub. A PGS
     /// display set mixing forced and other objects is already decoded with only its forced objects.
     func forcedSubtitles() -> [Subtitle] {
-        let forced = filter(\.isForced)
-        for (position, subtitle) in forced.enumerated() {
-            subtitle.index = position + 1
-        }
-        return forced
+        filter(\.isForced).enumerated().map { position, subtitle in subtitle.numbered(position + 1) }
     }
 }

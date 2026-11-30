@@ -210,9 +210,7 @@ private let forcedThenMixedStream = try! supStream([
 }
 
 @Test func forcedSubtitlesAreRenumbered() {
-    let subtitles = (1 ... 4).map { Subtitle(index: $0, startTimestamp: TimeInterval($0)) }
-    subtitles[1].isForced = true
-    subtitles[3].isForced = true
+    let subtitles = (1 ... 4).map { Subtitle(index: $0, startTimestamp: TimeInterval($0), isForced: $0.isMultiple(of: 2)) }
 
     let forced = subtitles.forcedSubtitles()
     #expect(forced.map(\.startTimestamp) == [2, 4])

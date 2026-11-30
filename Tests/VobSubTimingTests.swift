@@ -125,8 +125,7 @@ private let pts: UInt64 = 107834400
 
 @Test func vobSubStopAtTheLargestDelayGetsTheDefaultDurationInSRT() throws {
     let bytes = pack(flags: 0x80, headerData: ptsBytes(pts), payload: subpicture(stopDelay: 0xFFFF))
-    let subtitles = try vobSub(bytes, idx: idx([("00:19:58:160", 0)]))
-    subtitles[0].text = "Hello"
+    let subtitles = try vobSub(bytes, idx: idx([("00:19:58:160", 0)])).map { $0.recognized(as: "Hello") }
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("VobSubTimingTests-\(UUID().uuidString).srt")
     defer { try? FileManager.default.removeItem(at: url) }
     try SRT(subtitles: subtitles).write(toFileAt: url)
