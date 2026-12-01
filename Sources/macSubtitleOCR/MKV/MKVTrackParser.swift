@@ -431,18 +431,19 @@ class MKVTrackParser: MKVFileHandler {
                 continue
             }
 
+            let pts = calculateAbsolutePTS(clusterTimestamp, blockTimestamp, timestampScale: timestampScale)
             let start: TimeInterval
-            if tracks[blockTrackNumber] == "S_HDMV/PGS" {
-                let pts = handlePGSBlock(for: blockTrackNumber, with: blockTimestamp, payloadSize, clusterTimestamp,
-                                         &trackData)
+            switch tracks[blockTrackNumber] {
+            case "S_HDMV/PGS":
+                appendPGSBlock(ofSize: payloadSize, at: pts, to: &trackData[blockTrackNumber, default: Data()])
                 // The decoder reads the PTS back from the 32 bits a PGS header holds.
                 start = TimeInterval(UInt32(truncatingIfNeeded: pts)) / 90000
-            } else if tracks[blockTrackNumber] == "S_VOBSUB" {
-                let pts = handleVobSubBlock(for: blockTrackNumber, with: blockTimestamp, payloadSize,
-                                            clusterTimestamp, &trackData)
+            case "S_VOBSUB":
+                appendVobSubBlock(ofSize: payloadSize, at: pts, for: blockTrackNumber,
+                                  to: &trackData[blockTrackNumber, default: Data()])
                 // The decoder reads the PTS back from the 33 bits a PES header holds.
                 start = TimeInterval(pts & 0x1_FFFF_FFFF) / 90000
-            } else {
+            default:
                 file.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
                 continue
             }
@@ -459,88 +460,62 @@ class MKVTrackParser: MKVFileHandler {
         }
     }
 
-    /// Appends the block to the track's PGS stream and returns its 90 kHz presentation timestamp.
-    private func handlePGSBlock(for trackNumber: Int, with blockTimestamp: Int16, _ payloadSize: Int,
-                                _ clusterTimestamp: UInt64, _ trackData: inout [Int: Data]) -> UInt64 {
-        let absPTS = calculateAbsolutePTS(clusterTimestamp, blockTimestamp, timestampScale: timestampScale)
-        let pgsPTS = encodePTSForPGS(absPTS)
-        let pgsHeader = Data([0x50, 0x47] + pgsPTS + [0x00, 0x00, 0x00, 0x00])
+    /// Reads the block, `payloadSize` bytes of PGS segments, onto the track's PGS stream, `stream`, each
+    /// segment behind a header carrying the block's 90 kHz presentation timestamp, `pts`.
+    private func appendPGSBlock(ofSize payloadSize: Int, at pts: UInt64, to stream: inout Data) {
+        let pgsHeader = Data([0x50, 0x47] + encodePTSForPGS(pts) + [0x00, 0x00, 0x00, 0x00])
 
         let raw = file.readData(ofLength: payloadSize)
-        var blockData = Data()
-        blockData.reserveCapacity(raw.count)
-
         var offset = 0
         while (offset + 3) <= raw.count, let declaredSize = raw.getUInt16BE(at: offset + 1) {
             let segmentSize = min(Int(declaredSize) + 3, raw.count - offset)
             logger.debug("Segment size \(segmentSize) at \(offset) type \(raw[offset].hex())")
 
-            blockData.append(pgsHeader)
-            blockData.append(raw.subdata(in: offset ..< segmentSize + offset))
+            stream.append(pgsHeader)
+            stream.append(raw.subdata(in: offset ..< segmentSize + offset))
             offset += segmentSize
         }
-
-        trackData[trackNumber, default: Data()].append(blockData)
-        return absPTS
     }
 
-    /// Appends the block to the track's VobSub stream and index and returns its 90 kHz presentation timestamp.
-    private func handleVobSubBlock(for trackNumber: Int, with blockTimestamp: Int16, _ payloadSize: Int,
-                                   _ clusterTimestamp: UInt64, _ trackData: inout [Int: Data]) -> UInt64 {
-        let absolutePTS = calculateAbsolutePTS(clusterTimestamp, blockTimestamp, timestampScale: timestampScale)
-        let vobSubPTS = encodePTSForVobSub(from: absolutePTS)
-
-        var segmentSize = payloadSize
-        let packHeader = vobSubPackHeader(systemClockReference: absolutePTS)
-        var buffer = buildVobSubHeader(packHeader: packHeader, pts: vobSubPTS, segmentSize: segmentSize)
-
-        buffer.append(file.readData(ofLength: min(segmentSize, 2019)))
-        segmentSize -= min(segmentSize, 2019)
-
-        appendVobSubSegments(packHeader: packHeader, segmentSize: segmentSize, buffer: &buffer)
-
-        trackData[trackNumber, default: Data()].append(buffer)
-
-        let offset = String(format: "%09X", trackData[trackNumber, default: Data()].count - buffer.count)
-        codecPrivate[trackNumber]?.append("\ntimestamp: \(formatTime(absolutePTS)), filepos: \(offset)")
-        return absolutePTS
+    /// Reads the block, `payloadSize` bytes of a subpicture, onto the track's VobSub stream, `stream`, at the
+    /// 90 kHz presentation timestamp `pts`, and adds it to the track's index.
+    private func appendVobSubBlock(ofSize payloadSize: Int, at pts: UInt64, for trackNumber: Int,
+                                   to stream: inout Data) {
+        let offset = String(format: "%09X", stream.count)
+        stream.append(readVobSubPacks(ofSize: payloadSize, at: pts))
+        codecPrivate[trackNumber]?.append("\ntimestamp: \(formatTime(pts)), filepos: \(offset)")
     }
 
-    // swiftformat:disable all
-    private func buildVobSubHeader(packHeader: [UInt8], pts: [UInt8], segmentSize: Int) -> Data {
-        // PES length includes the flags, header length, PTS and stream ID after it.
-        let pesLength = withUnsafeBytes(of: UInt16(min(segmentSize, 2019) + 9).bigEndian) { Array($0) }
-        var vobSubHeader = Data()
-        vobSubHeader.reserveCapacity(segmentSize + 512)
-        vobSubHeader = Data(packHeader)                               // PS pack header
-        vobSubHeader.append(contentsOf: [0x00, 0x00, 0x01, 0xBD])     // PES packet start code
-        vobSubHeader.append(contentsOf: pesLength)                    // PES packet length
-        vobSubHeader.append(contentsOf: [0x81,                        // MPEG-2 PES flags, original
-                                         0x80,                        // PTS DTS flag
-                                         UInt8(pts.count)])           // PTS data length
-        vobSubHeader.append(contentsOf: pts)                          // PTS data
-        vobSubHeader.append(contentsOf: [vobSubSubstreamID])          // Subpicture stream ID
-        return vobSubHeader
+    /// Reads a subpicture of `payloadSize` bytes as the 2,048 byte MPEG-2 program stream packs of a VobSub.
+    ///
+    /// Each pack is a pack header, the header of a private stream 1 PES packet and as much of the
+    /// subpicture as fits. Only the first PES header carries the PTS, which leaves 2,019 bytes for the
+    /// subpicture in the first pack and 2,024 in each after it.
+    private func readVobSubPacks(ofSize payloadSize: Int, at pts: UInt64) -> Data {
+        let packHeader = vobSubPackHeader(systemClockReference: pts)
+        var ptsBytes = encodePTSForVobSub(from: pts)
+        var remainingSize = payloadSize
+        var packs = Data()
+        repeat {
+            let chunkSize = min(remainingSize, 2024 - ptsBytes.count)
+            // PES length includes the flags, header length, PTS and stream ID after it.
+            let pesLength = withUnsafeBytes(of: UInt16(3 + ptsBytes.count + 1 + chunkSize).bigEndian) { Array($0) }
+            // swiftformat:disable all
+            packs.append(contentsOf: packHeader)                            // PS pack header
+            packs.append(contentsOf: [0x00, 0x00, 0x01, 0xBD])              // PES packet start code
+            packs.append(contentsOf: pesLength)                             // PES packet length
+            packs.append(contentsOf: [0x81,                                 // MPEG-2 PES flags, original
+                                      ptsBytes.isEmpty ? 0x00 : 0x80,       // PTS DTS flag
+                                      UInt8(ptsBytes.count)])               // PTS data length
+            packs.append(contentsOf: ptsBytes)                              // PTS data
+            packs.append(vobSubSubstreamID)                                 // Subpicture stream ID
+            // swiftformat:enable all
+            packs.append(file.readData(ofLength: chunkSize))
+            remainingSize -= chunkSize
+            ptsBytes = []
+        } while remainingSize > 0
+        return packs
     }
-
-    private func appendVobSubSegments(packHeader: [UInt8], segmentSize: Int, buffer: inout Data) {
-        var remainingSize = segmentSize
-        while remainingSize > 0 {
-            // Continuation packets have three header bytes and a stream ID.
-            let nextSegmentSize = min(remainingSize, 2024) + 4
-            let pesLength = withUnsafeBytes(of: UInt16(nextSegmentSize).bigEndian) { Array($0) }
-            buffer.append(contentsOf: packHeader)                           // PS pack header
-            buffer.append(contentsOf: [0x00, 0x00, 0x01, 0xBD])             // PES packet start code
-            buffer.append(contentsOf: pesLength)                            // PES packet length
-            buffer.append(contentsOf: [0x81,                                // MPEG-2 PES flags, original
-                                       0x00,                                // PTS DTS flag
-                                       0x00])                               // PTS data length
-            buffer.append(contentsOf: [vobSubSubstreamID])                  // Subpicture stream ID
-            buffer.append(file.readData(ofLength: min(remainingSize, 2024)))
-            remainingSize -= min(remainingSize, 2024)
-        }
-    }
-    // swiftformat:enable all
 
     /// Finds the next SimpleBlock, or the Block of the next BlockGroup, before `endOffset`, leaving the file at
     /// the start of the block's data. Returns the block's size and data offset, whether it is in a BlockGroup,

@@ -161,8 +161,8 @@ func trackIsFinishedWhileLaterTracksAreStillRunning() async {
 
     func poolTrack(_ number: Int, _ subtitles: [Subtitle], _ languages: String,
                    into results: SubtitleAccumulator) -> PoolTrack<Subtitle> {
-        let processor = SubtitleProcessor(for: [], from: number, withOptions: false, false, languages, nil, false,
-                                          false, false, false, directory, 4)
+        let processor = SubtitleProcessor(for: [], from: number, in: languages,
+                                          with: .init(outputDirectory: directory, maxConcurrentTasks: 4))
         let recognizer = processor.makeTextRecognizer()
         return PoolTrack(number: number) {
             OpenedTrack(items: subtitles,

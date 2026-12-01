@@ -188,8 +188,8 @@ private struct OCRSamples: Decodable {
     }
 
     // One at a time: Vision crashes when it builds recognition engines concurrently.
-    let processor = try SubtitleProcessor(for: subtitles, from: 0, withOptions: false, false, "en",
-                                          nil, false, false, false, false, makeOutputDirectory(), 1)
+    let processor = try SubtitleProcessor(for: subtitles, from: 0, in: "en",
+                                          with: .init(outputDirectory: makeOutputDirectory()))
     let recognized = try await processor.process().srt.reduce(into: [Int: String]()) { result, subtitle in
         result[subtitle.index] = subtitle.text ?? ""
     }
@@ -246,8 +246,8 @@ private struct OCRSamples: Decodable {
 /// one is invisible to anyone not scanning the file for blanks.
 @Test func textRejectedByLanguageCorrectionIsStillRead() async throws {
     let subtitle = try renderedSubtitle("APXGP", index: 1)
-    let processor = try SubtitleProcessor(for: [subtitle], from: 0, withOptions: false, false, "en",
-                                          nil, false, false, false, false, makeOutputDirectory(), 1)
+    let processor = try SubtitleProcessor(for: [subtitle], from: 0, in: "en",
+                                          with: .init(outputDirectory: makeOutputDirectory()))
     let recognized = try await processor.process().srt.first?.text ?? ""
     #expect(recognized == "APXGP")
 }
@@ -257,8 +257,8 @@ private struct OCRSamples: Decodable {
 /// "Yes." answering a question, is small enough to land there.
 @Test func frameTooSmallToRecognizeIsEnlarged() async throws {
     let subtitle = try renderedSubtitle("Wait", index: 1, pointSize: 7)
-    let processor = try SubtitleProcessor(for: [subtitle], from: 0, withOptions: false, false, "en",
-                                          nil, false, false, false, false, makeOutputDirectory(), 1)
+    let processor = try SubtitleProcessor(for: [subtitle], from: 0, in: "en",
+                                          with: .init(outputDirectory: makeOutputDirectory()))
     let recognized = try await processor.process().srt.first?.text ?? ""
     #expect(recognized == "Wait")
 }
@@ -267,8 +267,8 @@ private struct OCRSamples: Decodable {
 /// transparent frame. Read like that, the recognizer drops the glyph, most often a closing full stop.
 @Test func glyphAtTheEdgeOfATransparentFrameIsRead() async throws {
     let subtitle = try renderedSubtitle("OK.", index: 1, pointSize: 28, padding: 0, transparent: true)
-    let processor = try SubtitleProcessor(for: [subtitle], from: 0, withOptions: false, false, "en",
-                                          nil, false, false, false, false, makeOutputDirectory(), 1)
+    let processor = try SubtitleProcessor(for: [subtitle], from: 0, in: "en",
+                                          with: .init(outputDirectory: makeOutputDirectory()))
     let recognized = try await processor.process().srt.first?.text ?? ""
     #expect(recognized == "OK.")
 }
@@ -279,8 +279,8 @@ private struct OCRSamples: Decodable {
 @Test(arguments: [false, true])
 func lineReadUpsideDownIsReadAsDrawn(forceOldAPI: Bool) async throws {
     let subtitle = try renderedSubtitle("MOM", index: 1, font: "Times-Roman", pointSize: 72)
-    let processor = try SubtitleProcessor(for: [subtitle], from: 0, withOptions: false, false, "en",
-                                          nil, false, false, false, forceOldAPI, makeOutputDirectory(), 1)
+    let processor = try SubtitleProcessor(for: [subtitle], from: 0, in: "en",
+                                          with: .init(forceOldAPI: forceOldAPI, outputDirectory: makeOutputDirectory()))
     let recognized = try await processor.process().srt.first?.text ?? ""
     #expect(recognized == "MOM")
 }

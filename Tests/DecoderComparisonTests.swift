@@ -232,6 +232,14 @@ private struct ProcessorSettings: Hashable {
         forceOldAPI = command.experimentalOptions.forceOldAPI
         maxThreads = command.options.maxThreads
     }
+
+    /// The settings for a processor writing to `directory`, saving no images.
+    func processorSettings(writingTo directory: String) -> SubtitleProcessor.Settings {
+        SubtitleProcessor.Settings(invert: invert, customWords: customWords, fastMode: fastMode,
+                                   disableLanguageCorrection: disableLanguageCorrection,
+                                   disableICorrection: disableICorrection, forceOldAPI: forceOldAPI,
+                                   outputDirectory: directory, maxConcurrentTasks: maxThreads)
+    }
 }
 
 /// One subtitle track as a decoder hands it over, before OCR.
@@ -320,10 +328,8 @@ struct DecoderRun {
 
             await VisionWarmUp.shared.warmUp(languages: languages, settings: settings)
             let ocrStart = clock.now
-            let processor = SubtitleProcessor(for: track.subtitles, from: track.number, withOptions: settings.invert,
-                                              false, languages, settings.customWords, settings.fastMode,
-                                              settings.disableLanguageCorrection, settings.disableICorrection,
-                                              settings.forceOldAPI, directory, settings.maxThreads)
+            let processor = SubtitleProcessor(for: track.subtitles, from: track.number, in: languages,
+                                              with: settings.processorSettings(writingTo: directory))
             let result = try await processor.process()
             let ocrSeconds = seconds(ocrStart.duration(to: clock.now))
 
@@ -385,10 +391,8 @@ private actor VisionWarmUp {
         guard let subtitles = try? PGS(URL(fileURLWithPath: TestFilePaths.sup.path)).subtitles,
               let directory = try? makeOutputDirectory() else { return }
         defer { try? FileManager.default.removeItem(atPath: directory) }
-        let processor = SubtitleProcessor(for: subtitles, from: 0, withOptions: settings.invert, false, languages,
-                                          settings.customWords, settings.fastMode,
-                                          settings.disableLanguageCorrection, settings.disableICorrection,
-                                          settings.forceOldAPI, directory, settings.maxThreads)
+        let processor = SubtitleProcessor(for: subtitles, from: 0, in: languages,
+                                          with: settings.processorSettings(writingTo: directory))
         _ = try? await processor.process()
     }
 }

@@ -288,11 +288,18 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
     /// The subtitles are given to the processor one at a time, by `TrackPool`, rather than up front.
     private func createSubtitleProcessor(_ trackNumber: Int, _ languages: String) -> SubtitleProcessor {
-        SubtitleProcessor(for: [], from: trackNumber,
-                          withOptions: options.invert, options.saveImages, languages,
-                          options.customWords?.split(separator: ",").map(String.init), experimentalOptions.fastMode,
-                          experimentalOptions.disableLanguageCorrection, options.disableICorrection,
-                          experimentalOptions.forceOldAPI, outputDirectory, options.maxThreads)
+        SubtitleProcessor(for: [], from: trackNumber, in: languages, with: processorSettings)
+    }
+
+    /// The settings every track's processor is made with.
+    private var processorSettings: SubtitleProcessor.Settings {
+        SubtitleProcessor.Settings(invert: options.invert, saveImages: options.saveImages,
+                                   customWords: options.customWords?.split(separator: ",").map(String.init),
+                                   fastMode: experimentalOptions.fastMode,
+                                   disableLanguageCorrection: experimentalOptions.disableLanguageCorrection,
+                                   disableICorrection: options.disableICorrection,
+                                   forceOldAPI: experimentalOptions.forceOldAPI, outputDirectory: outputDirectory,
+                                   maxConcurrentTasks: options.maxThreads)
     }
 }
 
