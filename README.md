@@ -39,6 +39,19 @@ Each subtitle track is written to `track_N.srt` (and `track_N.json` with `--json
 - `.sup`: `N` is 0
 - Other formats, read only by the FFmpeg decoder: `N` is the FFmpeg stream index
 
+`--track N` processes only track `N`, numbered as above; the other tracks are not decoded or recognized at all.
+It takes a comma-separated list and may be repeated (`--track 2,4` or `--track 2 --track 4`).
+A number the input has no track for fails the run, listing the tracks it has.
+With `--forced-only`, a selected track with no forced subtitles writes no files, as any such track does.
+
+`--output-name NAME` writes `NAME.srt` (and `NAME.json` with `--json`) in the output directory instead of `track_N`.
+It takes a file name, not a path, and a trailing `.srt` is dropped, so `--output-name movie.en.srt` writes `movie.en.srt`.
+It needs exactly one track to be processed: the input's only track, or the one `--track` selects.
+
+``` shell
+macSubtitleOCR movie.mkv subs --track 3 --output-name movie.en.srt
+```
+
 A caption that fades in or out is often stored as one subtitle per step of the fade, each reading the same.
 In the SRT, consecutive subtitles with the same text (whitespace aside) are merged into one cue when each starts within a frame of the previous one's end, both have a known end, and both are forced or neither is.
 The JSON and the `--save-images` PNGs still have one entry per subtitle bitmap, numbered as before merging.

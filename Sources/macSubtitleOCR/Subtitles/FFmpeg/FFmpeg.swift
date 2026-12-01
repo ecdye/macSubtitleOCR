@@ -35,9 +35,13 @@ struct FFmpeg {
 
     // MARK: - Lifecycle
 
-    /// Decodes every bitmap subtitle stream of `sub`. With `forcedOnly`, only the forced bitmaps of each
+    /// Decodes the bitmap subtitle streams of `sub`. With `forcedOnly`, only the forced bitmaps of each
     /// stream are kept, unless the container marks the whole stream as forced.
-    init(_ sub: String, forcedOnly: Bool = false) throws {
+    ///
+    /// `select` is given the number of every bitmap subtitle track there is, in order, before any is decoded,
+    /// and returns the ones to decode; the demuxer drops the others' packets. It may throw to decode none.
+    init(_ sub: String, forcedOnly: Bool = false,
+         selecting select: ([Int]) throws -> Set<Int> = { Set($0) }) throws {
         var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
 
         // Open the input file
@@ -81,17 +85,26 @@ struct FFmpeg {
             }
         }
 
+        // Numbered before decoding, so that the tracks not selected are never decoded. A stream that
+        // continues another is part of that one's track.
+        let numbering = Self.trackNumbers(for: trackStreams.filter { $0.key == $0.value }.map(\.key),
+                                          containerNumbers: container.numbers)
+        let numbers = numbering.numbers
+        let selected = try select(numbers.values.sorted())
+        for (i, first) in trackStreams where !selected.contains(numbers[first]!) {
+            streamsToProcess[i] = nil
+            fmtCtx!.pointee.streams[i]!.pointee.discard = AVDISCARD_ALL
+        }
+
         bitmapStreamCount = streamsToProcess.count
         if !streamsToProcess.isEmpty {
             processSubtitleTracks(fmtCtx: fmtCtx, streams: streamsToProcess, trackStreams: trackStreams)
         }
 
-        let numbering = Self.trackNumbers(for: Array(subtitleTracks.keys), containerNumbers: container.numbers)
-        if numbering.fellBack {
+        if numbering.fellBack, !subtitleTracks.isEmpty {
             Diagnostics.report("Warning: could not match the subtitle streams of \(sub) to its track numbers, "
                 + "so its tracks are numbered by stream index; output file names may differ from the internal decoder's")
         }
-        let numbers = numbering.numbers
         tracks = subtitleTracks.map { index, subtitles in
             let metadata = fmtCtx!.pointee.streams[index]!.pointee.metadata
             let language = numbers[index] == container.numbers?[index] ? container.languages[index] : nil
