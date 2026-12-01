@@ -10,9 +10,12 @@ import Foundation
 
 struct macSubtitleOCRFileHandler {
     private let outputDirectory: URL
+    /// The base name of the output files, from `--output-name`, or nil to name them `track_N`.
+    private let outputName: String?
 
-    init(outputDirectory: String) throws {
+    init(outputDirectory: String, outputName: String? = nil) throws {
         self.outputDirectory = URL(fileURLWithPath: outputDirectory)
+        self.outputName = outputName
         try FileManager.default.createDirectory(
             at: self.outputDirectory,
             withIntermediateDirectories: true,
@@ -23,7 +26,7 @@ struct macSubtitleOCRFileHandler {
         if result.srt.isEmpty {
             return
         }
-        let srtFilePath = outputDirectory.appendingPathComponent("track_\(result.trackNumber).srt")
+        let srtFilePath = outputDirectory.appendingPathComponent("\(baseName(for: result.trackNumber)).srt")
         let srt = SRT(subtitles: result.srt.sorted { $0.index < $1.index })
         try srt.write(toFileAt: srtFilePath)
     }
@@ -54,7 +57,12 @@ struct macSubtitleOCRFileHandler {
 
         let jsonData = try JSONSerialization.data(withJSONObject: jsonResults, options: [.prettyPrinted, .sortedKeys])
         let jsonString = String(data: jsonData, encoding: .utf8) ?? "[]"
-        let jsonFilePath = outputDirectory.appendingPathComponent("track_\(result.trackNumber).json")
+        let jsonFilePath = outputDirectory.appendingPathComponent("\(baseName(for: result.trackNumber)).json")
         try jsonString.write(to: jsonFilePath, atomically: true, encoding: .utf8)
+    }
+
+    /// The name, without extension, of the output files of track `trackNumber`.
+    func baseName(for trackNumber: Int) -> String {
+        outputName ?? "track_\(trackNumber)"
     }
 }

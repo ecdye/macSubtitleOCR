@@ -17,6 +17,8 @@ enum macSubtitleOCRError: Error {
     case invalidPDSDataLength(length: Int)
     case invalidODSDimensions(_ string: String)
     case invalidVobSubSubpicture(_ string: String)
+    /// `--track` or `--output-name` do not fit the tracks the input has.
+    case invalidTrackSelection(_ string: String)
 }
 
 extension macSubtitleOCRError: CustomStringConvertible {
@@ -24,7 +26,8 @@ extension macSubtitleOCRError: CustomStringConvertible {
     var description: String {
         switch self {
         case let .fileReadError(string), let .ffmpegError(string), let .invalidInputFile(string),
-             let .invalidRLE(string), let .invalidODSDimensions(string), let .invalidVobSubSubpicture(string):
+             let .invalidRLE(string), let .invalidODSDimensions(string), let .invalidVobSubSubpicture(string),
+             let .invalidTrackSelection(string):
             string
         case .fileCreationError:
             "Failed to create a file"

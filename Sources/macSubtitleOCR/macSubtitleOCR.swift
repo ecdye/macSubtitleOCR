@@ -44,11 +44,13 @@ struct macSubtitleOCR: AsyncParsableCommand {
         var failedTracks: [Int] = []
         // swiftformat:disable all
         do {
-            let fileHandler = try macSubtitleOCRFileHandler(outputDirectory: outputDirectory)
+            let fileHandler = try macSubtitleOCRFileHandler(outputDirectory: outputDirectory,
+                                                         outputName: options.outputBaseName)
             failedTracks = try await processInput(requested, writingTo: fileHandler)
         } catch let macSubtitleOCRError.fileReadError(string), let macSubtitleOCRError.invalidInputFile(string),
                 let macSubtitleOCRError.ffmpegError(string), let macSubtitleOCRError.invalidRLE(string),
-                let macSubtitleOCRError.invalidODSDimensions(string) {
+                let macSubtitleOCRError.invalidODSDimensions(string),
+                let macSubtitleOCRError.invalidTrackSelection(string) {
             Diagnostics.report("Error: \(string), exiting...")
             throw ExitCode.failure
         } catch {
@@ -91,7 +93,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
         switch try macSubtitleOCRInput(path: input, hint: Self.ffmpegHint) {
         case let .vobSub(subURL, idxURL):
-            let sub = try VobSub(subURL, idxURL)
+            let sub = try VobSub(subURL, idxURL, selecting: selectedTracks)
             // Each stream of the idx, usually one per language, is its own track, numbered by its index.
             tracks = sub.tracks.map { track in
                 poolTrack(track.index, requested, adding: track.language, writingTo: context) {
@@ -110,7 +112,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
                 throw macSubtitleOCRError.invalidInputFile(
                     "No PGS or VobSub subtitle tracks found, the file has \(detail)\(Self.ffmpegHint)")
             }
-            tracks = mkvStream.tracks.map { track in
+            let selected = try selectedTracks(from: mkvStream.tracks.map(\.trackNumber))
+            tracks = mkvStream.tracks.filter { selected.contains($0.trackNumber) }.map { track in
                 logger.debug("Found subtitle track: \(track.trackNumber), Codec: \(track.codecID)")
                 return poolTrack(track.trackNumber, requested, adding: track.language, writingTo: context) {
                     if experimentalOptions.saveSubtitleFile {
@@ -121,7 +124,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
                 }
             }
         case let .pgs(url):
-            // Open the PGS data stream
+            // A .sup holds one track, numbered 0.
+            _ = try selectedTracks(from: [0])
             let PGS = try PGS(url, forcedOnly: options.forcedOnly)
             tracks = [poolTrack(0, requested, adding: nil, writingTo: context) { PGS.subtitles }]
         }
@@ -148,7 +152,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
         if inputURL.pathExtension.lowercased() == "sub", let idx = macSubtitleOCRInput.vobSubIndex(for: inputURL) {
             ffmpegInput = idx.path
         }
-        let ffmpeg = try FFmpeg(ffmpegInput, forcedOnly: options.forcedOnly)
+        let ffmpeg = try FFmpeg(ffmpegInput, forcedOnly: options.forcedOnly, selecting: selectedTracks)
 
         if ffmpeg.tracks.isEmpty {
             // As the internal decoder passes over a track with no forced subtitles, not failing the run.
@@ -171,6 +175,34 @@ struct macSubtitleOCR: AsyncParsableCommand {
         return await processTracks(tracks)
     }
     #endif
+
+    /// The tracks to process out of `available`, the numbers of every track of the input, in order: the
+    /// ones `--track` selects, else all of them. See `selectTracks(_:outputName:from:)`.
+    private func selectedTracks(from available: [Int]) throws -> Set<Int> {
+        try Self.selectTracks(options.tracks, outputName: options.outputBaseName, from: available)
+    }
+
+    /// The tracks to process out of `available`: `selection`, or every track when it is nil.
+    ///
+    /// Throws when `selection` holds a track the input does not have, listing the ones it has, or when
+    /// `outputName` is given but more than one track would be processed, as their files would take the
+    /// same name. An input with no tracks at all is left for the decoder to report.
+    static func selectTracks(_ selection: Set<Int>?, outputName: String?, from available: [Int]) throws -> Set<Int> {
+        guard !available.isEmpty else { return [] }
+        let list = available.map(String.init).joined(separator: ", ")
+        let missing = (selection ?? []).subtracting(available).sorted()
+        guard missing.isEmpty else {
+            let names = missing.map(String.init).joined(separator: ", ")
+            throw macSubtitleOCRError.invalidTrackSelection(
+                "The input has no track \(names); its subtitle tracks are \(list)")
+        }
+        let selected = selection ?? Set(available)
+        if outputName != nil, selected.count > 1 {
+            throw macSubtitleOCRError.invalidTrackSelection(
+                "--output-name names the files of one track, but the input has tracks \(list); choose one with --track")
+        }
+        return selected
+    }
 
     /// The `-l` languages, `option`, as Vision names them, joined with commas, and the warnings to print for
     /// the ones left out.

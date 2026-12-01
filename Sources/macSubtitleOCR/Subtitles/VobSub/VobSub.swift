@@ -25,7 +25,7 @@ struct VobSub {
 
     private var logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "VobSub")
     /// One track per stream of the idx that lists any subtitles, in index order, as the FFmpeg decoder
-    /// gives them. There is always at least one, which may be empty.
+    /// gives them. There is always at least one, which may be empty, unless the selection left it out.
     private(set) var tracks = [Track]()
 
     /// The subtitles of the first track, for a VobSub holding a single one.
@@ -40,14 +40,19 @@ struct VobSub {
 
     // MARK: - Lifecycle
 
-    /// Read every stream of a `.sub` and the `.idx` that indexes it.
-    init(_ sub: URL, _ idx: URL) throws {
+    /// Read the streams of a `.sub` and the `.idx` that indexes it.
+    ///
+    /// `select` is given the index of every track there is, in order, and returns the ones to read; the
+    /// others are not decoded and are left out of `tracks`. It may throw to read none.
+    init(_ sub: URL, _ idx: URL, selecting select: ([Int]) throws -> Set<Int> = { Set($0) }) throws {
         let data = try Data(contentsOf: sub)
         let idx = try VobSubIDX(idx)
         var streams = idx.streams.filter { !$0.offsets.isEmpty }.sorted { $0.index < $1.index }
         if streams.isEmpty {
             streams = [idx.streams.first ?? VobSubIDX.Stream(index: 0)]
         }
+        let selected = try select(streams.map(\.index))
+        streams = streams.filter { selected.contains($0.index) }
         data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             for stream in streams {
                 // Packets carry the stream in a 5 bit substream ID, so, as in FFmpeg, an index past 31
