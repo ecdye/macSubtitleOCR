@@ -407,6 +407,27 @@ private func interleavedStreams() -> (bytes: [UInt8], secondOffset: Int) {
     }
 }
 
+@Test func vobSubIsTimedByItsIdxTimestampNotItsPTS() throws {
+    // As in FFmpeg's vobsub demuxer, the idx says when a subpicture is shown, whatever its packet's PTS.
+    let valid = pack(flags: 0x80, headerData: ptsBytes(pts), payload: subpicture(startDelay: 9, stopDelay: 263))
+    let files = try writeVobSub(valid, idx: idx(streams: [("en", 0, [("00:20:08:160", 0)])],
+                                                prelude: ["delay: 00:00:01:500"]))
+    let subtitle = try #require(VobSub(files.sub, files.idx).subtitles.first)
+    let start = try #require(subtitle.startTimestamp)
+    let end = try #require(subtitle.endTimestamp)
+    #expect(abs(start - (1209.66 + 0.102)) < 1e-9)
+    #expect(abs(end - (1209.66 + 2.992)) < 1e-9)
+}
+
+@Test func mkvVobSubIsTimedByItsPTSWithoutTheCodecPrivateDelay() throws {
+    // A track from an MKV is timed by its blocks, which the PTS carries exactly. FFmpeg's Matroska
+    // demuxer ignores a delay: line in the CodecPrivate, so it is ignored here too.
+    let valid = pack(flags: 0x80, headerData: ptsBytes(pts + 40), payload: subpicture(stopDelay: 263))
+    let subtitle = try #require(vobSub(valid, idx: "delay: 00:00:01:500\n" + idx([("00:19:58:160", 0)])).first)
+    #expect(subtitle.startTimestamp == TimeInterval(pts + 40) / 90000)
+    #expect(subtitle.endTimestamp == TimeInterval(pts + 40) / 90000 + 2.992)
+}
+
 @Test func vobSubCLIWritesATrackPerStream() async throws {
     let (bytes, secondOffset) = interleavedStreams()
     let files = try writeVobSub(bytes, idx: idx(streams: [
