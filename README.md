@@ -39,6 +39,10 @@ Each subtitle track is written to `track_N.srt` (and `track_N.json` with `--json
 - `.sup`: `N` is 0
 - Other formats, read only by the FFmpeg decoder: `N` is the FFmpeg stream index
 
+A caption that fades in or out is often stored as one subtitle per step of the fade, each reading the same.
+In the SRT, consecutive subtitles with the same text (whitespace aside) are merged into one cue when each starts within a frame of the previous one's end, both have a known end, and both are forced or neither is.
+The JSON and the `--save-images` PNGs still have one entry per subtitle bitmap, numbered as before merging.
+
 ### Languages
 
 `--languages` (`-l`, default `en`) takes a comma-separated list of languages, as ISO 639-1 (`en`), ISO 639-2 (`eng`, `fre` or `fra`) or BCP 47 (`en-US`, `zh-Hant`, `pt-BR`) codes.

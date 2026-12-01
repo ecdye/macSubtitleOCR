@@ -281,4 +281,56 @@ extension [Subtitle] {
     func forcedSubtitles() -> [Subtitle] {
         filter(\.isForced).enumerated().map { position, subtitle in subtitle.numbered(position + 1) }
     }
+
+    /// How far apart one cue's end and the next one's start may be and still count as touching: one frame
+    /// at the slowest common rate, 23.976 frames a second.
+    static let touchingTolerance: TimeInterval = 1001.0 / 24000.0
+
+    /// The subtitles in order, with every run of consecutive cues showing the same text back to back merged
+    /// into one cue spanning them all, renumbered from 1.
+    ///
+    /// A caption that fades in or out through PGS palette updates is one display set per step of the fade,
+    /// each the same bitmap in other colors, so it reads as the same text several times over, one cue straight
+    /// after another. Two cues are merged only when all of these hold:
+    ///
+    /// - their text is the same once runs of whitespace, line breaks included, are taken as one space and
+    ///   the ends are trimmed, and it is not empty: a cue with no text is a gap the SRT writer leaves out,
+    ///   and merging across it would show the text through the gap;
+    /// - the first has a known end, and the second starts within `touchingTolerance` of it;
+    /// - the second has a known end, so the merged cue ends where it did. A cue with no end is given a
+    ///   default duration from its own start when the SRT is written, and from the earlier start of a
+    ///   merged cue that would take it down sooner;
+    /// - both are forced, or neither is.
+    ///
+    /// The merged cue keeps the first cue's text and everything else of it but its end.
+    func mergingRepeatedCues() -> [Subtitle] {
+        var merged: [Subtitle] = []
+        for subtitle in sorted(by: { $0.index < $1.index }) {
+            if let previous = merged.last, previous.continues(into: subtitle) {
+                merged[merged.count - 1] = previous.ending(at: subtitle.endTimestamp)
+            } else {
+                merged.append(subtitle)
+            }
+        }
+        return merged.enumerated().map { position, subtitle in subtitle.numbered(position + 1) }
+    }
+}
+
+private extension Subtitle {
+    /// Whether `next`, the cue after this one, shows the same text straight after it, so the two are one
+    /// caption. See `mergingRepeatedCues()`.
+    func continues(into next: Subtitle) -> Bool {
+        guard isForced == next.isForced,
+              let end = endTimestamp, let nextStart = next.startTimestamp, next.endTimestamp != nil,
+              abs(nextStart - end) <= [Subtitle].touchingTolerance,
+              let text = text.map(Self.normalizingWhitespace), !text.isEmpty,
+              let nextText = next.text.map(Self.normalizingWhitespace)
+        else { return false }
+        return text == nextText
+    }
+
+    /// `text` with every run of whitespace, line breaks included, as one space, and none at either end.
+    static func normalizingWhitespace(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 }
