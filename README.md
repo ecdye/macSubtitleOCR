@@ -78,6 +78,15 @@ A subtitle is forced when:
 
 With `--json`, each forced subtitle's entry has `"forced": true`; other entries have no `forced` key.
 
+### Progress
+
+While tracks are recognized, a line on standard error shows how many subtitles of each are done, such as `Track 2: 340/1598 (21%)`, redrawn in place at most ten times a second.
+When a track's files are written, its final count is left on a line of its own; warnings are written above the line, never into it.
+
+Progress is shown only when standard error is an interactive terminal, `TERM` is not `dumb` and `CI` is not set, so nothing is added when standard error is redirected to a file or a pipe, or in CI logs.
+`--no-progress` turns it off on a terminal too, and `--progress` shows it even when standard error is not a terminal.
+Progress never changes the output files.
+
 ## Building the Project
 
 > [!IMPORTANT]

@@ -74,6 +74,16 @@ struct Options: ParsableArguments {
         valueName: "name"))
     var outputName: String?
 
+    /// Nil, when neither `--progress` nor `--no-progress` is given, shows progress only on a terminal.
+    @Flag(inversion: .prefixedNo, help: ArgumentHelp(
+        "Show how many subtitles of each track are done, on standard error",
+        discussion: """
+        By default progress is shown only when standard error is an interactive terminal, TERM is not dumb \
+        and CI is not set, so it never reaches a pipe, a file or a CI log. --progress shows it anyway and \
+        --no-progress never does. It does not change the output files.
+        """))
+    var progress: Bool?
+
     /// The tracks `--track` selects, or nil to process every track.
     var tracks: Set<Int>? {
         trackLists.isEmpty ? nil : Set(trackLists.joined())

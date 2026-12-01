@@ -35,6 +35,23 @@ struct macSubtitleOCR: AsyncParsableCommand {
     // MARK: - Entrypoint
 
     mutating func run() async throws {
+        // Every diagnostic is written through the progress line while it is shown, so the two never mix.
+        // A sink already in place takes what would go to standard error, so the line is drawn into it.
+        let sink = Diagnostics.sink
+        let showProgress = ProgressDisplay.isEnabled(options.progress, standardErrorIsTerminal: sink == nil
+            && isatty(STDERR_FILENO) == 1, environment: ProcessInfo.processInfo.environment)
+        guard showProgress else {
+            return try await run(showing: nil)
+        }
+        let progress = ProgressDisplay(write: sink ?? ProgressDisplay.writeToStandardError)
+        defer { progress.clear() }
+        try await Diagnostics.$sink.withValue(progress.report) {
+            try await run(showing: progress)
+        }
+    }
+
+    /// Runs the command, showing how far along each track is on `progress`, if any.
+    private func run(showing progress: ProgressDisplay?) async throws {
         // Vision is asked for its languages here, once, before any recognition starts alongside it.
         let (requested, warnings) = Self.requestedLanguages(options.languages,
                                                             fastMode: experimentalOptions.fastMode)
@@ -46,7 +63,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
         do {
             let fileHandler = try macSubtitleOCRFileHandler(outputDirectory: outputDirectory,
                                                          outputName: options.outputBaseName)
-            failedTracks = try await processInput(requested, writingTo: fileHandler)
+            let context = TrackContext(fileHandler, progress: progress)
+            failedTracks = try await processInput(requested, writingTo: context)
         } catch let macSubtitleOCRError.fileReadError(string), let macSubtitleOCRError.invalidInputFile(string),
                 let macSubtitleOCRError.ffmpegError(string), let macSubtitleOCRError.invalidRLE(string),
                 let macSubtitleOCRError.invalidODSDimensions(string),
@@ -74,21 +92,20 @@ struct macSubtitleOCR: AsyncParsableCommand {
     ///
     /// `requested` is the `-l` languages as Vision names them, from `requestedLanguages(_:fastMode:)`.
     private func processInput(_ requested: String,
-                              writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
+                              writingTo context: TrackContext) async throws -> [Int] {
         #if FFMPEG
         if options.ffmpegDecoder {
-            try await processFFmpegDecoder(requested, writingTo: fileHandler)
+            try await processFFmpegDecoder(requested, writingTo: context)
         } else {
-            try await processInternalDecoder(requested, writingTo: fileHandler)
+            try await processInternalDecoder(requested, writingTo: context)
         }
         #else
-        try await processInternalDecoder(requested, writingTo: fileHandler)
+        try await processInternalDecoder(requested, writingTo: context)
         #endif
     }
 
     private func processInternalDecoder(_ requested: String,
-                                        writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
-        let context = TrackContext(fileHandler)
+                                        writingTo context: TrackContext) async throws -> [Int] {
         let tracks: [PoolTrack<Subtitle>]
 
         switch try macSubtitleOCRInput(path: input, hint: Self.ffmpegHint) {
@@ -144,7 +161,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
     #if FFMPEG
     private func processFFmpegDecoder(_ requested: String,
-                                      writingTo fileHandler: macSubtitleOCRFileHandler) async throws -> [Int] {
+                                      writingTo context: TrackContext) async throws -> [Int] {
         // A bare VobSub .sub is a plain MPEG-PS stream: FFmpeg only gets the palette and frame size when
         // it opens the .idx, and without them it guesses a palette that turns filled glyphs hollow.
         var ffmpegInput = input
@@ -165,7 +182,6 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
         // Numbered and given their language as the internal decoder does, so either decoder writes the
         // same files for the same input.
-        let context = TrackContext(fileHandler)
         let tracks = ffmpeg.tracks.map { track in
             poolTrack(track.number, requested, adding: track.language, writingTo: context) {
                 logger.debug("Processing subtitle track: \(track.number)")
@@ -303,9 +319,16 @@ struct macSubtitleOCR: AsyncParsableCommand {
             let processor = createSubtitleProcessor(trackNumber, languages)
             let recognizer = context.recognizer(for: languages, from: processor)
             let accumulator = SubtitleAccumulator()
+            let progress = context.progress
+            progress?.start(track: trackNumber, total: subtitles.count)
             return OpenedTrack(items: subtitles,
-                               process: { await processor.recognize($0, into: accumulator, using: recognizer) },
+                               process: {
+                                   await processor.recognize($0, into: accumulator, using: recognizer)
+                                   progress?.advance(track: trackNumber)
+                               },
                                finish: {
+                                   var succeeded = false
+                                   defer { progress?.finish(track: trackNumber, succeeded: succeeded) }
                                    var result = await processor.result(from: accumulator)
                                    result.forcedIndices = forcedIndices
                                    try autoreleasepool {
@@ -314,6 +337,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
                                            try context.fileHandler.saveJSONFile(for: result)
                                        }
                                    }
+                                   succeeded = true
                                })
         }
     }
@@ -335,15 +359,18 @@ struct macSubtitleOCR: AsyncParsableCommand {
     }
 }
 
-/// What every track of one run shares: where its files are written, and the text recognizers.
+/// What every track of one run shares: where its files are written, the text recognizers, and the
+/// progress line, if it is shown.
 ///
 /// Only the pool's own task opens tracks, so the recognizers are never reached from two at once.
 private final class TrackContext {
     let fileHandler: macSubtitleOCRFileHandler
+    let progress: ProgressDisplay?
     private var recognizers: [String: TextRecognizer] = [:]
 
-    init(_ fileHandler: macSubtitleOCRFileHandler) {
+    init(_ fileHandler: macSubtitleOCRFileHandler, progress: ProgressDisplay?) {
         self.fileHandler = fileHandler
+        self.progress = progress
     }
 
     /// The recognizer for tracks recognized in `languages`, made by `processor` for the first of them.
