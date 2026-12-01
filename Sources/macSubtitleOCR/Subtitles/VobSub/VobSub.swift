@@ -65,8 +65,8 @@ struct VobSub {
                 tracks.append(Track(
                     index: stream.index,
                     language: stream.language,
-                    subtitles: extractSubtitleImages(buffer: buffer, stream: stream, palette: idx.palette,
-                                                     substream: stream.index)))
+                    subtitles: extractSubtitleImages(buffer: buffer, stream: timeOrdered(stream), palette: idx.palette,
+                                                     substream: stream.index, timedByIdx: true)))
             }
         }
     }
@@ -74,18 +74,42 @@ struct VobSub {
     /// Read the single stream of a VobSub track extracted from an MKV.
     ///
     /// Every packet of the buffer belongs to the track, so their substream IDs are not checked.
+    ///
+    /// Each subpicture is timed by its block, which its packet's presentation timestamp carries exactly,
+    /// as FFmpeg's Matroska demuxer times it. A `delay:` in the track's CodecPrivate is ignored, as there.
     init(_ buffer: UnsafeRawBufferPointer, _ idxData: String) throws {
         let idx = try VobSubIDX(idxData)
         let stream = idx.streams.first { !$0.offsets.isEmpty } ?? idx.streams.first ?? VobSubIDX.Stream(index: 0)
         tracks.append(Track(
             index: stream.index,
             language: stream.language,
-            subtitles: extractSubtitleImages(buffer: buffer, stream: stream, palette: idx.palette, substream: nil)))
+            subtitles: extractSubtitleImages(buffer: buffer, stream: stream, palette: idx.palette, substream: nil,
+                                             timedByIdx: false)))
     }
 
     // MARK: - Methods
 
+    /// `stream` with its subtitles in order of time, and of file position for the same time, as FFmpeg's
+    /// vobsub demuxer sorts an idx's entries before reading them.
+    ///
+    /// An idx listing its entries out of order then gives its subtitles in the order they are shown, and
+    /// each subtitle's packets end at the file position of the one after it in that order.
+    private func timeOrdered(_ stream: VobSubIDX.Stream) -> VobSubIDX.Stream {
+        let order = stream.offsets.indices.sorted {
+            (stream.timestamps[$0], stream.offsets[$0]) < (stream.timestamps[$1], stream.offsets[$1])
+        }
+        var sorted = stream
+        sorted.timestamps = order.map { stream.timestamps[$0] }
+        sorted.offsets = order.map { stream.offsets[$0] }
+        sorted.delays = order.map { stream.delays[$0] }
+        return sorted
+    }
+
     /// Decode the subtitles of `stream`, reading only packets of `substream` (any when nil).
+    ///
+    /// When `timedByIdx`, each subtitle starts at its idx `timestamp:` plus the `delay:` in effect, as
+    /// FFmpeg's vobsub demuxer times it, whatever presentation timestamp its packets carry. Otherwise it
+    /// starts at the presentation timestamp of its first packet, with no delay.
     ///
     /// A subtitle that cannot be decoded is replaced by an empty one with its timing, with a warning, so the
     /// numbering and timing of the rest stay intact and one bad subpicture does not lose the track.
@@ -93,7 +117,7 @@ struct VobSub {
     /// The color map and alpha carry from each subpicture decoded to the next, as in FFmpeg's decoder
     /// for the stream; one that cannot be decoded leaves them as they were.
     private func extractSubtitleImages(buffer: UnsafeRawBufferPointer, stream: VobSubIDX.Stream, palette: [UInt8]?,
-                                       substream: Int?) -> [Subtitle] {
+                                       substream: Int?, timedByIdx: Bool) -> [Subtitle] {
         if buffer.count == 0 {
             Diagnostics.report("Found empty VobSub buffer, skipping track!")
             return []
@@ -102,7 +126,7 @@ struct VobSub {
         var colors = VobSubParser.Colors()
         for index in stream.offsets.indices {
             let offset = stream.offsets[index]
-            let timestamp = stream.timestamps[index]
+            let timestamp = timedByIdx ? stream.timestamps[index] : stream.timestamps[index] - stream.delays[index]
             logger.debug("Parsing subtitle \(index + 1), offset: \(offset), timestamp: \(timestamp)")
 
             let nextOffset: UInt64 = if index + 1 < stream.offsets.count {
@@ -114,12 +138,11 @@ struct VobSub {
                 let parser = try VobSubParser(
                     index: index + 1,
                     buffer: buffer,
-                    timestamp: timestamp,
+                    timestamp: timedByIdx ? timestamp : nil,
                     offset: offset,
                     nextOffset: nextOffset,
                     idxPalette: palette,
                     substream: substream,
-                    delay: stream.delays[index],
                     colors: colors)
                 colors = parser.colors
                 subtitles.append(parser.subtitle)
