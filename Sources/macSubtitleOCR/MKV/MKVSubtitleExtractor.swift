@@ -11,6 +11,9 @@ import os
 
 class MKVSubtitleExtractor: MKVTrackParser {
     func saveSubtitleTrackData(_ track: MKVTrack, outputDirectory: URL) throws {
+        if let failure = track.failure {
+            throw failure
+        }
         let fileExtension = (track.codecID == "S_HDMV/PGS") ? "sup" : "sub"
         let trackURL = outputDirectory.appendingPathComponent("track_\(track.trackNumber)")
 

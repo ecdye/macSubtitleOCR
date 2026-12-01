@@ -27,6 +27,12 @@ class MKVTrackParser: MKVFileHandler {
     /// The number of every subtitle TrackEntry with a CodecID, whichever codec, in the order the Tracks list them.
     /// FFmpeg makes a stream of each of them in this order, which is how its decoder learns the track numbers.
     private(set) var subtitleTrackEntryNumbers: [Int] = []
+    /// What undoes the ContentEncodings of the frames of each track read that has any, by number.
+    private var contentDecoders = [Int: MKVContentDecoder]()
+    /// Why each track read whose ContentEncodings cannot be undone cannot be decoded, by number.
+    private var encodingFailures = [Int: macSubtitleOCRError]()
+    /// How many blocks of each track could not be decoded, by number, and why the first of them could not.
+    private var blockDecodingFailures = [Int: (count: Int, firstError: macSubtitleOCRError)]()
 
     // MARK: - Functions
 
@@ -34,18 +40,39 @@ class MKVTrackParser: MKVFileHandler {
         // A failed read ends the parse as if the file ended there, so it is reported in place of what was read.
         let (subtitleTracks, trackData) = try file.reportingReadErrors {
             let subtitleTracks = try parseTrackEntries(for: codecs)
-            return (subtitleTracks, extractTrackData(for: subtitleTracks) ?? [:])
+            // A track whose encoding cannot be undone is not read: it fails when it is decoded.
+            let readableTracks = subtitleTracks.filter { encodingFailures[$0.key] == nil }
+            return (subtitleTracks, extractTrackData(for: readableTracks) ?? [:])
         }
 
+        let trackNumbers = Set(trackData.keys)
+            .union(blockDecodingFailures.keys)
+            .union(subtitleTracks.keys.filter { encodingFailures[$0] != nil })
         // Go through the tracks by number, as dictionary order changes from run to run.
-        for (trackNumber, data) in trackData.sorted(by: { $0.key < $1.key }) {
+        for trackNumber in trackNumbers.sorted() {
+            let codecID = subtitleTracks[trackNumber]!
+            let data = trackData[trackNumber] ?? Data()
+            var failure = encodingFailures[trackNumber]
+            if let (count, firstError) = blockDecodingFailures[trackNumber] {
+                if data.isEmpty {
+                    failure = firstError
+                } else {
+                    Diagnostics.report("Warning: skipped \(count) block\(count == 1 ? "" : "s") of track \(trackNumber) "
+                        + "that could not be decoded: \(firstError)")
+                }
+            }
+            if let failure {
+                tracks.append(MKVTrack(trackNumber: trackNumber, codecID: codecID, trackData: Data(),
+                                       language: languages[trackNumber], failure: failure))
+                continue
+            }
             if data.isEmpty {
                 Diagnostics.report("Found empty track data for track \(trackNumber), skipping track!")
                 continue
             }
             tracks.append(MKVTrack(
                 trackNumber: trackNumber,
-                codecID: subtitleTracks[trackNumber]!,
+                codecID: codecID,
                 trackData: data,
                 idxData: codecPrivate[trackNumber],
                 language: languages[trackNumber],
@@ -102,6 +129,7 @@ class MKVTrackParser: MKVFileHandler {
 
         var trackData = [Int: Data]()
         blockTimes = [:]
+        blockDecodingFailures = [:]
 
         // Step 2: Parse Clusters within the Segment
         while file.offsetInFile < segmentEndOffset {
@@ -212,8 +240,9 @@ class MKVTrackParser: MKVFileHandler {
         var codecID: String?
         var language: String?
         var languageBCP47: String?
-        var privateData: String?
+        var privateData: Data?
         var isForced = false
+        var encodings: [MKVContentEncoding] = []
 
         while file.offsetInFile < endOfEntryOffset, let (elementID, elementSize) = tryParseElement() {
             let endOfElementOffset = file.offsetInFile + elementSize
@@ -234,9 +263,11 @@ class MKVTrackParser: MKVFileHandler {
                 languageBCP47 = readString(ofSize: elementSize)
                 logger.debug("Found BCP 47 language: \(String(describing: languageBCP47))")
             case EBML.codecPrivate:
-                privateData = readString(ofSize: elementSize)
+                privateData = file.readData(ofLength: Int(elementSize))
             case EBML.flagForced:
                 isForced = readUnsignedInteger(ofSize: elementSize).map { $0 != 0 } ?? false
+            case EBML.contentEncodings:
+                encodings = readContentEncodings(until: endOfElementOffset)
             default:
                 break
             }
@@ -256,7 +287,23 @@ class MKVTrackParser: MKVFileHandler {
             forcedTracks.insert(trackNumber)
         }
 
-        if codecID == "S_VOBSUB", let privateData {
+        contentDecoders[trackNumber] = nil
+        encodingFailures[trackNumber] = nil
+        if !encodings.isEmpty {
+            do {
+                let decoder = try MKVContentDecoder(encodings)
+                if decoder.decodesFrames {
+                    contentDecoders[trackNumber] = decoder
+                }
+                if decoder.decodesPrivateData, let data = privateData {
+                    privateData = try decoder.decodePrivateData(data)
+                }
+            } catch {
+                encodingFailures[trackNumber] = error
+            }
+        }
+
+        if codecID == "S_VOBSUB", let privateData = privateData.flatMap(string(from:)) {
             var idx = "# VobSub index file, v7 (do not modify this line!)\n" + privateData
             idx.append("langidx: 0\n")
             idx.append("\nid: \(trackLanguage), index: 0")
@@ -380,9 +427,65 @@ class MKVTrackParser: MKVFileHandler {
 
     /// Reads an ASCII string element of `size` bytes, dropping any null padding.
     private func readString(ofSize size: UInt64) -> String? {
-        var data = file.readData(ofLength: Int(size))
+        string(from: file.readData(ofLength: Int(size)))
+    }
+
+    /// `data` as an ASCII string, dropping any null padding.
+    private func string(from data: Data) -> String? {
+        var data = data
         data.removeNullBytes()
         return String(data: data, encoding: .ascii)
+    }
+
+    /// Reads the ContentEncoding children of a ContentEncodings element up to `endOffset`.
+    private func readContentEncodings(until endOffset: UInt64) -> [MKVContentEncoding] {
+        var encodings: [MKVContentEncoding] = []
+        while file.offsetInFile < endOffset, let (elementID, elementSize) = tryParseElement() {
+            let endOfElementOffset = min(file.offsetInFile + elementSize, endOffset)
+            if elementID == EBML.contentEncoding {
+                encodings.append(readContentEncoding(until: endOfElementOffset))
+            }
+            file.seek(toFileOffset: endOfElementOffset)
+        }
+        return encodings
+    }
+
+    /// Reads the children of a ContentEncoding up to `endOffset`, taking the Matroska default for any that
+    /// is missing or empty.
+    private func readContentEncoding(until endOffset: UInt64) -> MKVContentEncoding {
+        var encoding = MKVContentEncoding()
+        while file.offsetInFile < endOffset, let (elementID, elementSize) = tryParseElement() {
+            let endOfElementOffset = min(file.offsetInFile + elementSize, endOffset)
+            switch elementID {
+            case EBML.contentEncodingOrder:
+                encoding.order = readUnsignedInteger(ofSize: elementSize) ?? 0
+            case EBML.contentEncodingScope:
+                encoding.scope = readUnsignedInteger(ofSize: elementSize) ?? 1
+            case EBML.contentEncodingType:
+                encoding.type = readUnsignedInteger(ofSize: elementSize) ?? 0
+            case EBML.contentEncryption:
+                encoding.isEncrypted = true
+            case EBML.contentCompression:
+                readContentCompression(until: endOfElementOffset, into: &encoding)
+            default:
+                break
+            }
+            file.seek(toFileOffset: endOfElementOffset)
+        }
+        return encoding
+    }
+
+    /// Reads the children of a ContentCompression up to `endOffset` into `encoding`.
+    private func readContentCompression(until endOffset: UInt64, into encoding: inout MKVContentEncoding) {
+        while file.offsetInFile < endOffset, let (elementID, elementSize) = tryParseElement() {
+            let endOfElementOffset = min(file.offsetInFile + elementSize, endOffset)
+            if elementID == EBML.contentCompAlgo {
+                encoding.compressionAlgorithm = readUnsignedInteger(ofSize: elementSize) ?? 0
+            } else if elementID == EBML.contentCompSettings {
+                encoding.compressionSettings = file.readData(ofLength: Int(endOfElementOffset - file.offsetInFile))
+            }
+            file.seek(toFileOffset: endOfElementOffset)
+        }
     }
 
     /// Reads the Cluster Timestamp, an unsigned integer, or returns `nil` if it is missing or wider than 8 bytes.
@@ -435,11 +538,19 @@ class MKVTrackParser: MKVFileHandler {
             let start: TimeInterval
             switch tracks[blockTrackNumber] {
             case "S_HDMV/PGS":
-                appendPGSBlock(ofSize: payloadSize, at: pts, to: &trackData[blockTrackNumber, default: Data()])
+                guard let frame = readFrame(ofSize: payloadSize, for: blockTrackNumber) else {
+                    file.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
+                    continue
+                }
+                appendPGSBlock(frame, at: pts, to: &trackData[blockTrackNumber, default: Data()])
                 // The decoder reads the PTS back from the 32 bits a PGS header holds.
                 start = TimeInterval(UInt32(truncatingIfNeeded: pts)) / 90000
             case "S_VOBSUB":
-                appendVobSubBlock(ofSize: payloadSize, at: pts, for: blockTrackNumber,
+                guard let frame = readFrame(ofSize: payloadSize, for: blockTrackNumber) else {
+                    file.seek(toFileOffset: groupEndOffset ?? blockEndOffset)
+                    continue
+                }
+                appendVobSubBlock(frame, at: pts, for: blockTrackNumber,
                                   to: &trackData[blockTrackNumber, default: Data()])
                 // The decoder reads the PTS back from the 33 bits a PES header holds.
                 start = TimeInterval(pts & 0x1_FFFF_FFFF) / 90000
@@ -460,12 +571,29 @@ class MKVTrackParser: MKVFileHandler {
         }
     }
 
-    /// Reads the block, `payloadSize` bytes of PGS segments, onto the track's PGS stream, `stream`, each
-    /// segment behind a header carrying the block's 90 kHz presentation timestamp, `pts`.
-    private func appendPGSBlock(ofSize payloadSize: Int, at pts: UInt64, to stream: inout Data) {
+    /// Reads the frame of a block, its `payloadSize` bytes after the header, and undoes the track's
+    /// ContentEncodings on it. Returns `nil`, and counts the block as one that could not be decoded, if they
+    /// cannot be undone.
+    ///
+    /// Each frame is read and decoded on its own, so a compressed track is never held whole in memory.
+    private func readFrame(ofSize payloadSize: Int, for trackNumber: Int) -> Data? {
+        let frame = file.readData(ofLength: payloadSize)
+        guard let decoder = contentDecoders[trackNumber] else { return frame }
+        do {
+            return try decoder.decodeFrame(frame)
+        } catch {
+            // swiftformat:disable:next redundantSelf
+            logger.debug("Block of track \(trackNumber) before \(self.file.offsetInFile) not decoded: \(error)")
+            blockDecodingFailures[trackNumber, default: (count: 0, firstError: error)].count += 1
+            return nil
+        }
+    }
+
+    /// Adds `raw`, the PGS segments of a block's frame, to the track's PGS stream, `stream`, each segment
+    /// behind a header carrying the block's 90 kHz presentation timestamp, `pts`.
+    private func appendPGSBlock(_ raw: Data, at pts: UInt64, to stream: inout Data) {
         let pgsHeader = Data([0x50, 0x47] + encodePTSForPGS(pts) + [0x00, 0x00, 0x00, 0x00])
 
-        let raw = file.readData(ofLength: payloadSize)
         var offset = 0
         while (offset + 3) <= raw.count, let declaredSize = raw.getUInt16BE(at: offset + 1) {
             let segmentSize = min(Int(declaredSize) + 3, raw.count - offset)
@@ -477,24 +605,25 @@ class MKVTrackParser: MKVFileHandler {
         }
     }
 
-    /// Reads the block, `payloadSize` bytes of a subpicture, onto the track's VobSub stream, `stream`, at the
-    /// 90 kHz presentation timestamp `pts`, and adds it to the track's index.
-    private func appendVobSubBlock(ofSize payloadSize: Int, at pts: UInt64, for trackNumber: Int,
+    /// Adds `subpicture`, the frame of a block, to the track's VobSub stream, `stream`, at the 90 kHz
+    /// presentation timestamp `pts`, and adds it to the track's index.
+    private func appendVobSubBlock(_ subpicture: Data, at pts: UInt64, for trackNumber: Int,
                                    to stream: inout Data) {
         let offset = String(format: "%09X", stream.count)
-        stream.append(readVobSubPacks(ofSize: payloadSize, at: pts))
+        stream.append(vobSubPacks(of: subpicture, at: pts))
         codecPrivate[trackNumber]?.append("\ntimestamp: \(formatTime(pts)), filepos: \(offset)")
     }
 
-    /// Reads a subpicture of `payloadSize` bytes as the 2,048 byte MPEG-2 program stream packs of a VobSub.
+    /// `subpicture` as the 2,048 byte MPEG-2 program stream packs of a VobSub.
     ///
     /// Each pack is a pack header, the header of a private stream 1 PES packet and as much of the
     /// subpicture as fits. Only the first PES header carries the PTS, which leaves 2,019 bytes for the
     /// subpicture in the first pack and 2,024 in each after it.
-    private func readVobSubPacks(ofSize payloadSize: Int, at pts: UInt64) -> Data {
+    private func vobSubPacks(of subpicture: Data, at pts: UInt64) -> Data {
         let packHeader = vobSubPackHeader(systemClockReference: pts)
         var ptsBytes = encodePTSForVobSub(from: pts)
-        var remainingSize = payloadSize
+        var chunkStart = subpicture.startIndex
+        var remainingSize = subpicture.count
         var packs = Data()
         repeat {
             let chunkSize = min(remainingSize, 2024 - ptsBytes.count)
@@ -510,7 +639,8 @@ class MKVTrackParser: MKVFileHandler {
             packs.append(contentsOf: ptsBytes)                              // PTS data
             packs.append(vobSubSubstreamID)                                 // Subpicture stream ID
             // swiftformat:enable all
-            packs.append(file.readData(ofLength: chunkSize))
+            packs.append(subpicture[chunkStart ..< chunkStart + chunkSize])
+            chunkStart += chunkSize
             remainingSize -= chunkSize
             ptsBytes = []
         } while remainingSize > 0

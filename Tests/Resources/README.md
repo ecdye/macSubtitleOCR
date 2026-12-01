@@ -5,6 +5,20 @@ The `sintel.*` files are taken from the Blender Open Movie Sintel.
 They are licensed under the [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/) license.
 Copyright © Blender Foundation | www.sintel.org
 
+## Compressed Matroska files
+
+Both are made from `sintel.mks`, and test that the internal decoder undoes a track's `ContentEncodings`
+(issue #218).
+
+- `sintel-zlib.mks` is `sintel.mks` remuxed by mkvmerge, which compresses PGS and VobSub tracks with zlib
+  by default: `mkvmerge -o sintel-zlib.mks --no-chapters --no-global-tags --no-track-tags sintel.mks`.
+- `sintel-header-removal.mks` uses header stripping (ContentCompAlgo 3), which mkvmerge does not offer
+  for subtitle tracks. It was written by a script from an uncompressed remux
+  (`--compression 0:none --compression 1:none`), keeping the EBML header, Info, Tracks and the Clusters
+  that hold the first two blocks of each track. The bytes all of a track's kept blocks start with were
+  removed from each block and given as the track's ContentCompSettings: `16 00` for the PGS track, and
+  none for the VobSub track, whose blocks have no common start.
+
 ## ocr-samples.json
 
 Twelve subtitle frames, each stored as its palette and its per-pixel palette indices, paired with the
@@ -31,8 +45,8 @@ of six. The same is true of the Sintel files, where flattening changes one frame
 
 ## decoder-baseline.json
 
-`decoderComparison` runs the internal and the FFmpeg decoder over `sintel.sup`, `sintel.sub` and
-`sintel.mks`, OCRs every track as the CLI would, and scores each track's SRT against `sintel.srt`:
+`decoderComparison` runs the internal and the FFmpeg decoder over `sintel.sup`, `sintel.sub`,
+`sintel.mks` and `sintel-zlib.mks`, OCRs every track as the CLI would, and scores each track's SRT against `sintel.srt`:
 the number of cues, how many reference cues were matched to one, how many of those read exactly
 (whitespace aside), and the start and end time error of matched cues, max and mean. A reference cue is
 matched to the output cue it overlaps most, or failing that the one starting nearest it within a
