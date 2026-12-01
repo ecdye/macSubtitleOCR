@@ -15,14 +15,19 @@ extension TimeInterval {
     /// interval is written as zero. One too long to count in an `Int` of milliseconds is
     /// written as the longest that fits.
     var srtTimestamp: String {
-        let rounded = (self * 1000).rounded()
-        let total = isFinite ? Int(min(max(0, rounded), Self.largestMilliseconds)) : 0
+        let total = srtMilliseconds
         let hours = total / 3600000
         let minutes = total / 60000 % 60
         let seconds = total / 1000 % 60
         let milliseconds = total % 1000
 
         return String(format: "%02ld:%02ld:%02ld,%03ld", hours, minutes, seconds, milliseconds)
+    }
+
+    /// The whole number of milliseconds `srtTimestamp` writes for this timestamp.
+    var srtMilliseconds: Int {
+        let rounded = (self * 1000).rounded()
+        return isFinite ? Int(min(max(0, rounded), Self.largestMilliseconds)) : 0
     }
 
     /// The largest whole number of milliseconds that converts to an `Int` without trapping.
