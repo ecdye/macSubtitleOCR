@@ -99,7 +99,7 @@ private func summary(_ subtitles: [Subtitle]) -> [String] {
 }
 
 /// The SRT written for a fade holds the line once, spanning the fade, and the JSON keeps every bitmap.
-@Test func fadeIsWrittenAsOneCue() async throws {
+@Test func fadeIsWrittenAsOneCue() async {
     let accumulator = SubtitleAccumulator()
     for (index, start) in [1.0, 1.5, 2.0].enumerated() {
         await accumulator.append(cue(index + 1, "Hello", start, start + 0.5),
