@@ -15,7 +15,7 @@ For more details on OCR accuracy, refer to the [Accuracy](#accuracy) section bel
 [Release](https://github.com/ecdye/macSubtitleOCR/releases/latest) and [Nightly](https://github.com/ecdye/macSubtitleOCR/releases/tag/nightly) builds are provided for `arm64`.
 `macSubtitleOCR --version` prints the version a binary was built as (`dev` for a local build), with `(FFmpeg)` for a build with the FFmpeg decoder.
 Unfortunately, GitHub Actions doesn't provide a runner I can build `x86_64` binaries on, sorry.
-However, you should be able to compile for `x86_64` on you own machine by following the directions in the [Building the Project](#building-the-project) section below.
+However, you should be able to compile for `x86_64` on your own machine by following the directions in the [Building the Project](#building-the-project) section below.
 
 ### Features
 
@@ -61,12 +61,21 @@ A caption that fades in or out is often stored as one subtitle per step of the f
 In the SRT, consecutive subtitles with the same text (whitespace aside) are merged into one cue when each starts within a frame of the previous one's end, both have a known end, and both are forced or neither is.
 The JSON and the `--save-images` PNGs still have one entry per subtitle bitmap, numbered as before merging.
 
+A cue ends when the stream says it does, or five seconds after it starts if the stream gives no end, and no later than the next cue that starts after it.
+An end at or before the cue's start is taken for no end, so no cue is written with no length; cues that start together end together.
+
+`--save-images` writes each subtitle bitmap to `images/NAME/subtitle_I.png` in the output directory, where `NAME` is the name of the track's SRT without `.srt` (`track_N`, or the `--output-name`) and `I` is the number its JSON entry has.
+
+The output directory, and any directory above it, is created when the first file is written into it, so a run that writes nothing creates nothing.
+A track that writes no files, because it failed or has no forced subtitles with `--forced-only`, does not touch the files an earlier run wrote for it; each is named in a warning, as is an earlier run's JSON beside an SRT written without `--json`.
+They are not removed, since `--output-name` can name a file that is not this tool's.
+
 ### Languages
 
 `--languages` (`-l`, default `en`) takes a comma-separated list of languages, as ISO 639-1 (`en`), ISO 639-2 (`eng`, `fre` or `fra`) or BCP 47 (`en-US`, `zh-Hant`, `pt-BR`) codes.
 Each is passed to Vision as the identifier Vision uses for that language, so `en`, `eng` and `en-GB` all become `en-US`, and `zh` and `chi` become `zh-Hans`.
 A language Vision cannot recognize on this Mac is left out with a warning; if none is left, English is used.
-Fast mode (`--fast-mode`) recognizes only English, French, Italian, German, Spanish and Portuguese, so other languages are left out with a warning there too.
+Fast mode (`--fast-mode`, an experimental option that `--help` does not list) recognizes only English, French, Italian, German, Spanish and Portuguese, so other languages are left out with a warning there too.
 
 A track's language, when the file gives one, is mapped in the same way and put ahead of the languages from `--languages`, since Vision gives the first language priority; an MKV track with no language is English.
 The correction of a lone `l` to `I` is made only when that first language is English.
@@ -82,6 +91,9 @@ A subtitle is forced when:
 - `.mkv`, `.mks`: its track has `FlagForced` set, which makes every subtitle of the track forced, whatever its own flags
 
 With `--json`, each forced subtitle's entry has `"forced": true`; other entries have no `forced` key.
+
+With `--forced-only`, a VobSub track read by the internal decoder keeps the numbers its subtitles have without it, in its JSON and `--save-images` PNGs.
+The PGS decoders, and the FFmpeg decoder for VobSub, read only the forced subtitles in the first place, so theirs are numbered among the forced subtitles alone.
 
 ### Progress
 
@@ -122,12 +134,23 @@ USE_FFMPEG=1 swift build --configuration release
 
 ## Running Tests
 
-The testing process compares OCR output against known correct results.
-Tests aim for at least 95% accuracy, as there are slight differences in Vision results between machines.
-
 ``` shell
 swift test
+USE_FFMPEG=1 swift test --build-path .build-ffmpeg
 ```
+
+The FFmpeg build (`USE_FFMPEG=1`, which needs `brew install ffmpeg`) runs every test of the other build, plus those of the FFmpeg decoder and `decoderComparison`, which compares the two decoders.
+A separate build path keeps the two builds from rebuilding each other.
+
+`internalDecoder` and `ffmpegDecoder` run the command over the bundled Sintel samples and compare what it writes with `Tests/Resources/sintel.srt` and `sintel.json`.
+The SRT must be at least 85% similar and the JSON at least 95%, as Vision reads the same image slightly differently from one machine or macOS release to the next.
+`internalDecoderMatchesBaseline` and `decoderComparison` hold the internal decoder to the scores recorded in `Tests/Resources/decoder-baseline.json`; [Tests/Resources/README.md](Tests/Resources/README.md) explains them, how to regenerate the baseline, and how to measure your own samples.
+
+Some tests depend on the machine they run on:
+
+- `recognizesAntiAliasedFrames` and `frameTooSmallToRecognizeIsEnlarged` hold Vision to exact readings that not every Mac reproduces, such as the virtualized runners CI uses, where they are skipped
+- A test that needs `mkvmerge` is skipped when it is not installed
+- The benchmarks run only when `PGS_RLE_BENCHMARK`, `SUBTITLE_IMAGE_BENCHMARK` or `VOBSUB_BENCHMARK` is set
 
 ## Accuracy
 
