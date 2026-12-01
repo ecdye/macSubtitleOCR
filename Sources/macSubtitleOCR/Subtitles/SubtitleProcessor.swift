@@ -294,6 +294,21 @@ struct SubtitleProcessor {
         return readings.filter { seen.insert($0).inserted }
     }
 
+    /// The `RecognizeTextRequest.perform` calls allowed at once, across every track, leaving one thread of
+    /// Swift's cooperative pool, which has one per processor, free of them.
+    ///
+    /// `perform` does not suspend while Vision works: it blocks the cooperative thread it runs on, and Vision
+    /// runs it in a task of its own, out of reach of a caller's task executor. A fast mode request goes
+    /// through one detector, one request at a time, and the request holding it waits on work Vision has
+    /// handed to the same pool. With every thread blocked in `perform`, that work never gets one, and the
+    /// run hangs (#223). Accurate mode was not seen to hang, but takes the same risk. Recognizing is not
+    /// meaningfully slower for the bound: fast mode reads one image at a time whatever the number of tasks,
+    /// and accurate mode gains next to nothing from its last thread.
+    ///
+    /// `-t` still bounds the subtitles in flight, which prepare their images and assemble their text
+    /// outside this limit.
+    static let visionRequests = ConcurrencyLimit(ProcessInfo.processInfo.activeProcessorCount - 1)
+
     /// Builds the text recognizer shared by every subtitle in the track, and by the other tracks
     /// recognized in the same languages.
     ///
@@ -323,14 +338,19 @@ struct SubtitleProcessor {
                 ? nil
                 : createRecognizeTextRequest(usingLanguageCorrection: false)
 
+            @Sendable func perform(_ request: RecognizeTextRequest, on image: CGImage,
+                                   orientation: CGImagePropertyOrientation?) async -> [RecognizedTextObservation] {
+                await Self.visionRequests.acquire()
+                let observations = try? await request.perform(on: image, orientation: orientation)
+                await Self.visionRequests.release()
+                return observations ?? []
+            }
+
             @Sendable func read(_ image: CGImage,
                                 orientation: CGImagePropertyOrientation?) async -> [RecognizedTextObservation] {
-                if let observations = try? await request.perform(on: image, orientation: orientation),
-                   !observations.isEmpty {
-                    return observations
-                }
-                guard let uncorrected else { return [] }
-                return await (try? uncorrected.perform(on: image, orientation: orientation)) ?? []
+                let observations = await perform(request, on: image, orientation: orientation)
+                guard observations.isEmpty, let uncorrected else { return observations }
+                return await perform(uncorrected, on: image, orientation: orientation)
             }
 
             return { image in await readLines(of: image, with: read, placing: placedLine) }
