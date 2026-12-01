@@ -197,9 +197,7 @@ private final class Terminal: Sendable {
         defer { try? FileManager.default.removeItem(atPath: directory) }
         // The line is written to this test's sink, in place of standard error.
         let terminal = Terminal()
-        try await Diagnostics.$sink.withValue {
-            terminal.append($0)
-        } operation: {
+        try await withSink({ terminal.append($0) }) {
             var runner = try macSubtitleOCR.parse([TestFilePaths.sup.path, directory, option, "--json"])
             try await runner.run()
         }
@@ -213,4 +211,11 @@ private final class Terminal: Sendable {
     // The track's final count is left on a line of its own, and nothing is drawn after it.
     #expect(drawn[0].hasSuffix("(100%)\n"))
     #expect(!drawn[1].contains("Track 0: "))
+}
+
+/// Runs `body` with `sink` as the diagnostics sink. Passing the operation through a
+/// `nonisolated(nonsending)` parameter lets Swift 6.2 pick `withValue`'s async overload.
+private nonisolated(nonsending) func withSink(_ sink: @escaping @Sendable (String) -> Void,
+                                              _ body: nonisolated(nonsending) () async throws -> Void) async rethrows {
+    try await Diagnostics.$sink.withValue(sink, operation: body)
 }
