@@ -61,6 +61,13 @@ struct PGS {
     init(_ url: URL, forcedOnly: Bool = false) throws {
         self.forcedOnly = forcedOnly
         let data = try Data(contentsOf: url)
+        // Every segment of a .sup starts with the "PG" magic. Without it, as in FFmpeg, which then finds
+        // no subtitles, the file is not read as one: its bytes would otherwise be taken for segments and
+        // give a track with no subtitles, or garbage ones.
+        guard data.isEmpty || data.starts(with: [0x50, 0x47]) else {
+            throw macSubtitleOCRError.invalidInputFile(
+                "\(url.path) is not a PGS subtitle stream: it does not start with the \"PG\" magic")
+        }
         data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             parseData(buffer)
         }

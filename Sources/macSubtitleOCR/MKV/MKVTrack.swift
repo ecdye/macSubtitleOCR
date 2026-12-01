@@ -22,6 +22,11 @@ struct MKVTrack {
     /// Why the track cannot be decoded, such as a compression the internal decoder does not undo, if it cannot.
     var failure: macSubtitleOCRError?
 
+    /// Whether the track has no blocks, so no subtitles, although it can be decoded.
+    var hasNoBlocks: Bool {
+        trackData.isEmpty && failure == nil
+    }
+
     /// Decodes the track's subtitles, ending any that the stream gives no end with its block's duration.
     ///
     /// With `forcedOnly`, a PGS display set shows only its forced objects, unless the track itself is forced,
@@ -30,6 +35,7 @@ struct MKVTrack {
         if let failure {
             throw failure
         }
+        guard !trackData.isEmpty else { return [] }
         var subtitles = try trackData.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             if codecID == "S_HDMV/PGS" {
                 try PGS(buffer, forcedOnly: forcedOnly && !isForced).subtitles

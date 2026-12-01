@@ -22,6 +22,21 @@ struct macSubtitleOCRFileHandler {
             attributes: nil)
     }
 
+    /// Writes the SRT of `result`, and its JSON too when `json` is set.
+    ///
+    /// A track with no cue to write fails rather than leaving an empty SRT, or a JSON with no SRT beside
+    /// it, that a script could take for a track with no dialogue: the files are written together or not
+    /// at all.
+    func saveFiles(for result: macSubtitleOCRResult, json: Bool) throws {
+        guard !SRT(subtitles: result.srt).isEmpty else {
+            throw macSubtitleOCRError.noRecognizedText
+        }
+        try saveSRTFile(for: result)
+        if json {
+            try saveJSONFile(for: result)
+        }
+    }
+
     func saveSRTFile(for result: macSubtitleOCRResult) throws {
         if result.srt.isEmpty {
             return

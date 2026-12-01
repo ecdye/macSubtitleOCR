@@ -26,6 +26,14 @@ struct SRT {
 
     // MARK: - Functions
 
+    /// Whether not one of the subtitles is written as a cue, so the SRT would be empty.
+    var isEmpty: Bool {
+        !subtitles.contains { subtitle in
+            subtitle.startTimestamp != nil
+                && !(subtitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     /// Writes the SRT object to the file at the given URL
     func write(toFileAt url: URL) throws {
         try encodeSRT().write(to: url, atomically: true, encoding: .utf8)

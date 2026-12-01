@@ -60,23 +60,18 @@ struct macSubtitleOCR: AsyncParsableCommand {
             Diagnostics.report("Warning: \(warning)")
         }
         var failedTracks: [Int] = []
-        // swiftformat:disable all
         do {
             let fileHandler = try macSubtitleOCRFileHandler(outputDirectory: outputDirectory,
-                                                         outputName: options.outputBaseName)
+                                                            outputName: options.outputBaseName)
             let context = TrackContext(fileHandler, progress: progress)
             failedTracks = try await processInput(requested, writingTo: context)
-        } catch let macSubtitleOCRError.fileReadError(string), let macSubtitleOCRError.invalidInputFile(string),
-                let macSubtitleOCRError.ffmpegError(string), let macSubtitleOCRError.invalidRLE(string),
-                let macSubtitleOCRError.invalidODSDimensions(string),
-                let macSubtitleOCRError.invalidTrackSelection(string) {
-            Diagnostics.report("Error: \(string), exiting...")
+        } catch let error as macSubtitleOCRError {
+            Diagnostics.report("Error: \(error.description), exiting...")
             throw ExitCode.failure
         } catch {
             Diagnostics.report("Error: \(error.localizedDescription), exiting...")
             throw ExitCode.failure
         }
-        // swiftformat:enable all
 
         // Every other track has been written; the run still fails so that a script can tell.
         guard failedTracks.isEmpty else {
@@ -111,7 +106,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
         switch try macSubtitleOCRInput(path: input, hint: Self.ffmpegHint) {
         case let .vobSub(subURL, idxURL):
-            let sub = try VobSub(subURL, idxURL, selecting: selectedTracks)
+            let sub = try VobSub(subURL, idxURL) { try selectedTracks(from: $0) }
             // Each stream of the idx, usually one per language, is its own track, numbered by its index.
             tracks = sub.tracks.map { track in
                 poolTrack(track.index, requested, adding: track.language, writingTo: context) {
@@ -130,7 +125,11 @@ struct macSubtitleOCR: AsyncParsableCommand {
                 throw macSubtitleOCRError.invalidInputFile(
                     "No PGS or VobSub subtitle tracks found, the file has \(detail)\(Self.ffmpegHint)")
             }
-            let selected = try selectedTracks(from: mkvStream.tracks.map(\.trackNumber))
+            let emptyTracks = Set(mkvStream.tracks.filter(\.hasNoBlocks).map(\.trackNumber))
+            let selected = try selectedTracks(from: mkvStream.tracks.map(\.trackNumber), empty: emptyTracks)
+            for trackNumber in emptyTracks.subtracting(selected).sorted() {
+                Diagnostics.report("Track \(trackNumber) has no subtitles, skipping it...")
+            }
             tracks = mkvStream.tracks.filter { selected.contains($0.trackNumber) }.map { track in
                 logger.debug("Found subtitle track: \(track.trackNumber), Codec: \(track.codecID)")
                 return poolTrack(track.trackNumber, requested, adding: track.language, writingTo: context) {
@@ -170,9 +169,22 @@ struct macSubtitleOCR: AsyncParsableCommand {
         if inputURL.pathExtension.lowercased() == "sub", let idx = macSubtitleOCRInput.vobSubIndex(for: inputURL) {
             ffmpegInput = idx.path
         }
-        let ffmpeg = try FFmpeg(ffmpegInput, forcedOnly: options.forcedOnly, selecting: selectedTracks)
+        var selected: Set<Int> = []
+        let ffmpeg = try FFmpeg(ffmpegInput, forcedOnly: options.forcedOnly) { available in
+            selected = try selectedTracks(from: available)
+            return selected
+        }
+        // A track chosen with --track that had no packets is processed all the same, to fail as having no
+        // subtitles, as in the internal decoder; one that was not chosen is passed over, as one with no
+        // blocks or no idx entries is.
+        var decoded = ffmpeg.tracks
+        if options.tracks != nil {
+            let missing = selected.subtracting(decoded.map(\.number))
+            decoded += missing.map { FFmpeg.Track(number: $0, language: nil, subtitles: []) }
+            decoded.sort { $0.number < $1.number }
+        }
 
-        if ffmpeg.tracks.isEmpty {
+        if decoded.isEmpty {
             // As the internal decoder passes over a track with no forced subtitles, not failing the run.
             if options.forcedOnly, ffmpeg.bitmapStreamCount > 0 {
                 Diagnostics.report("No forced subtitles found in \(input), skipping it...")
@@ -183,7 +195,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
         // Numbered and given their language as the internal decoder does, so either decoder writes the
         // same files for the same input.
-        let tracks = ffmpeg.tracks.map { track in
+        let tracks = decoded.map { track in
             poolTrack(track.number, requested, adding: track.language, writingTo: context) {
                 logger.debug("Processing subtitle track: \(track.number)")
                 return track.subtitles
@@ -194,17 +206,21 @@ struct macSubtitleOCR: AsyncParsableCommand {
     #endif
 
     /// The tracks to process out of `available`, the numbers of every track of the input, in order: the
-    /// ones `--track` selects, else all of them. See `selectTracks(_:outputName:from:)`.
-    private func selectedTracks(from available: [Int]) throws -> Set<Int> {
-        try Self.selectTracks(options.tracks, outputName: options.outputBaseName, from: available)
+    /// ones `--track` selects, else all of them but the `empty` ones. See `selectTracks`.
+    private func selectedTracks(from available: [Int], empty: Set<Int> = []) throws -> Set<Int> {
+        try Self.selectTracks(options.tracks, outputName: options.outputBaseName, from: available, empty: empty)
     }
 
     /// The tracks to process out of `available`: `selection`, or every track when it is nil.
     ///
+    /// With no `selection`, the `empty` tracks, which have no data to decode at all, are passed over, as
+    /// long as any track has data. A track that is processed but has no subtitles fails the run.
+    ///
     /// Throws when `selection` holds a track the input does not have, listing the ones it has, or when
     /// `outputName` is given but more than one track would be processed, as their files would take the
     /// same name. An input with no tracks at all is left for the decoder to report.
-    static func selectTracks(_ selection: Set<Int>?, outputName: String?, from available: [Int]) throws -> Set<Int> {
+    static func selectTracks(_ selection: Set<Int>?, outputName: String?, from available: [Int],
+                             empty: Set<Int> = []) throws -> Set<Int> {
         guard !available.isEmpty else { return [] }
         let list = available.map(String.init).joined(separator: ", ")
         let missing = (selection ?? []).subtracting(available).sorted()
@@ -213,7 +229,10 @@ struct macSubtitleOCR: AsyncParsableCommand {
             throw macSubtitleOCRError.invalidTrackSelection(
                 "The input has no track \(names); its subtitle tracks are \(list)")
         }
-        let selected = selection ?? Set(available)
+        var selected = selection ?? Set(available)
+        if selection == nil, !selected.isSubset(of: empty) {
+            selected.subtract(empty)
+        }
         if outputName != nil, selected.count > 1 {
             throw macSubtitleOCRError.invalidTrackSelection(
                 "--output-name names the files of one track, but the input has tracks \(list); choose one with --track")
@@ -302,7 +321,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
     ///
     /// `decode` reads the track's subtitles, their bitmaps still encoded, once the pool reaches the track.
     /// With `--forced-only`, only the track's forced subtitles are recognized, and a track with none is
-    /// passed over.
+    /// passed over. Otherwise a track with no subtitles fails, as does one with no text recognized in any
+    /// of them, writing neither its SRT nor its JSON.
     private func poolTrack(_ trackNumber: Int, _ requested: String, adding trackLanguage: String?,
                            writingTo context: TrackContext,
                            decode: @escaping () throws -> [Subtitle]) -> PoolTrack<Subtitle> {
@@ -315,6 +335,9 @@ struct macSubtitleOCR: AsyncParsableCommand {
                     Diagnostics.report("Track \(trackNumber) has no forced subtitles, skipping it...")
                     return nil
                 }
+            }
+            guard !subtitles.isEmpty else {
+                throw macSubtitleOCRError.noSubtitles
             }
             let forcedIndices = Set(subtitles.filter(\.isForced).map(\.index))
             let processor = createSubtitleProcessor(trackNumber, languages)
@@ -333,10 +356,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
                                    var result = await processor.result(from: accumulator)
                                    result.forcedIndices = forcedIndices
                                    try autoreleasepool {
-                                       try context.fileHandler.saveSRTFile(for: result)
-                                       if options.json {
-                                           try context.fileHandler.saveJSONFile(for: result)
-                                       }
+                                       try context.fileHandler.saveFiles(for: result, json: options.json)
                                    }
                                    succeeded = true
                                })

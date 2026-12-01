@@ -429,11 +429,12 @@ private func interleavedStreams() -> (bytes: [UInt8], secondOffset: Int) {
 }
 
 @Test func vobSubCLIWritesATrackPerStream() async throws {
-    let (bytes, secondOffset) = interleavedStreams()
-    let files = try writeVobSub(bytes, idx: idx(streams: [
+    // Subpictures that OCR reads text in, as a track with none fails.
+    let first = try sintelSubpicturePacks()
+    let files = try writeVobSub(first + sintelSubpicturePacks(substream: 0x21), idx: idx(streams: [
         ("en", 0, [("00:19:58:160", 0)]),
-        ("fr", 1, [("00:20:03:160", secondOffset)])
-    ]))
+        ("fr", 1, [("00:20:03:160", first.count)])
+    ], prelude: [sintelPalette]))
     let outputPath = try makeOutputDirectory()
     var runner = try macSubtitleOCR.parse([files.idx.path, outputPath])
     try await runner.run()

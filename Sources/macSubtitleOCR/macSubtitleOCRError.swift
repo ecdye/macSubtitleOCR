@@ -23,6 +23,10 @@ enum macSubtitleOCRError: Error {
     case unsupportedContentEncoding(_ string: String)
     /// A Matroska block could not be decompressed.
     case contentDecodingFailed(_ string: String)
+    /// A track has no subtitles to recognize.
+    case noSubtitles
+    /// No text was recognized in any of a track's subtitles, so it has no cue to write.
+    case noRecognizedText
 }
 
 extension macSubtitleOCRError: CustomStringConvertible {
@@ -42,6 +46,10 @@ extension macSubtitleOCRError: CustomStringConvertible {
             "Invalid PGS object segment length \(length)"
         case let .invalidPDSDataLength(length):
             "Invalid PGS palette segment length \(length)"
+        case .noSubtitles:
+            "it has no subtitles"
+        case .noRecognizedText:
+            "no text was recognized in any of its subtitles"
         }
     }
 }
