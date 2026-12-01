@@ -91,3 +91,37 @@ extension Subtitle {
         Subtitle(index: index, text: text, startTimestamp: startTimestamp, endTimestamp: endTimestamp)
     }
 }
+
+// MARK: - Sintel's first VobSub subpicture
+
+/// The program stream packs of the first subpicture of `sintel.sub`, which reads "This blade has a dark
+/// past.", with each packet's subpicture stream ID set to `substream`.
+///
+/// A synthetic subpicture is too small for OCR to read any text in, and a track with no text recognized
+/// fails, so a test that needs a track to be written uses this one.
+func sintelSubpicturePacks(substream: UInt8 = 0x20) throws -> [UInt8] {
+    var packs = try [UInt8](Data(contentsOf: URL(fileURLWithPath: TestFilePaths.sub.path)).prefix(0x1800))
+    for pack in stride(from: 0, to: packs.count, by: 0x800) {
+        // The PES header comes after the pack header and its stuffing, and the stream ID after the PES header.
+        let pes = pack + 14 + Int(packs[pack + 13] & 0x07)
+        packs[pes + 9 + Int(packs[pes + 8])] = substream
+    }
+    return packs
+}
+
+/// The first subpicture of `sintel.sub`, as the bytes of the subpicture itself, taken out of the packs
+/// that carry it, as a Matroska block holds it.
+func sintelSubpicture() throws -> [UInt8] {
+    let packs = try sintelSubpicturePacks()
+    var subpicture: [UInt8] = []
+    for pack in stride(from: 0, to: packs.count, by: 0x800) {
+        let pes = pack + 14 + Int(packs[pack + 13] & 0x07)
+        let end = pes + 6 + (Int(packs[pes + 4]) << 8 | Int(packs[pes + 5]))
+        subpicture += packs[(pes + 9 + Int(packs[pes + 8]) + 1) ..< end]
+    }
+    return subpicture
+}
+
+/// The `palette:` line of `sintel.idx`, for an idx written to index `sintelSubpicturePacks()`.
+let sintelPalette = "palette: 000000, 0000ff, 00ff00, ff0000, ffff00, ff00ff, 00ffff, ffffff, 808000, 8080ff, "
+    + "800080, 80ff80, 008080, ff8080, 555555, aaaaaa"

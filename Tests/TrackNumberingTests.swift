@@ -163,12 +163,18 @@ func ffmpegTakesTheMatroskaLanguageAsTheInternalDecoderDoes() throws {
         }
     }
 
-    let internalTrack = try #require(VobSub(files.sub, files.idx).tracks.first)
+    let internalTracks = try VobSub(files.sub, files.idx).tracks
+    let internalTrack = try #require(internalTracks.first)
     let ffmpegTracks = try FFmpeg(files.idx.path).tracks
     #expect(internalTrack.index == 0)
     #expect(internalTrack.language == "en")
-    #expect(ffmpegTracks.map(\.number) == [0])
-    #expect(ffmpegTracks.map(\.language) == ["en"])
+    // Stream 1 is a track of its own with both decoders, with no subtitle that has an image, so that a run
+    // fails it with either.
+    #expect(internalTracks.map(\.index) == [0, 1])
+    #expect(internalTracks.last?.subtitles.allSatisfy { $0.imageData == nil } == true)
+    #expect(ffmpegTracks.map(\.number) == [0, 1])
+    #expect(ffmpegTracks.map(\.language) == ["en", "de"])
+    #expect(ffmpegTracks.last?.subtitles.isEmpty == true)
     let cues = try #require(ffmpegTracks.first).subtitles.map(Cue.init)
     #expect(cues.count == 25)
     #expect(cues == internalTrack.subtitles.map(Cue.init))

@@ -190,7 +190,12 @@ private func vobSubWithBadSecondStream() throws -> URL {
 // MARK: - Whole runs
 
 @Test func runWritesTheTrackBeforeOneThatFailsAndExitsWithFailure() async throws {
-    let sub = try vobSubWithBadSecondStream()
+    // Stream 0 is one that OCR reads text in, as a track with none fails too.
+    let sub = try writeVobSub(sintelSubpicturePacks(), idx: [
+        sintelPalette,
+        "id: en, index: 0", "timestamp: 00:00:01:000, filepos: 000000000",
+        "id: xx, index: 40", "timestamp: 00:00:02:000, filepos: 000000000"
+    ])
     let output = try makeDirectory()
     defer {
         try? FileManager.default.removeItem(at: sub.deletingLastPathComponent())
@@ -209,20 +214,24 @@ private func element(_ id: [UInt8], _ children: [UInt8]...) -> [UInt8] {
     return id + [0x01] + size + payload
 }
 
-/// Writes an MKV with a VobSub track 1 and a VobSub track 2, each holding one subpicture, to a temporary
-/// file. Track 2's subpicture has invalid run-length data when `corruptSecondTrack`.
+/// Writes an MKV with a VobSub track 1 and a VobSub track 2, each holding the first subpicture of
+/// `sintel.sub`, which OCR reads text in, to a temporary file. When `corruptSecondTrack`, track 2 also
+/// has a later subpicture with invalid run-length data.
 private func twoTrackMKV(corruptSecondTrack: Bool) throws -> String {
     func entry(_ number: UInt8) -> [UInt8] {
         element([0xD7], [number]) + element([0x83], [0x11]) + element([0x86], Array("S_VOBSUB".utf8))
-            + element([0x63, 0xA2], Array("size: 720x480\n\(greyPalette)\n".utf8))
+            + element([0x63, 0xA2], Array("size: 720x480\n\(sintelPalette)\n".utf8))
     }
-    func block(_ number: UInt8, _ spu: [UInt8]) -> [UInt8] {
-        element([0xA3], [0x80 | number], [0x00, 0x00], [0x80], spu)
+    // A block of track `number` at `milliseconds` into the cluster.
+    func block(_ number: UInt8, _ spu: [UInt8], at milliseconds: Int = 0) -> [UInt8] {
+        element([0xA3], [0x80 | number], bigEndian(milliseconds), [0x80], spu)
     }
     let header = element([0x1A, 0x45, 0xDF, 0xA3], element([0x42, 0x82], Array("matroska".utf8)))
     let tracks = element([0x16, 0x54, 0xAE, 0x6B], element([0xAE], entry(1)), element([0xAE], entry(2)))
+    let spu = try sintelSubpicture()
+    let bad = corruptSecondTrack ? block(2, subpicture(badFieldOffset: true), at: 10000) : []
     let cluster = element([0x1F, 0x43, 0xB6, 0x75], element([0xE7], [0x00, 0x00]),
-                          block(1, subpicture()), block(2, subpicture(badFieldOffset: corruptSecondTrack)))
+                          block(1, spu), block(2, spu), bad)
     let path = URL.temporaryDirectory.appendingPathComponent("TrackRecoveryTests-\(UUID().uuidString).mks").path
     try Data(header + element([0x18, 0x53, 0x80, 0x67], tracks, cluster)).write(to: URL(fileURLWithPath: path))
     return path

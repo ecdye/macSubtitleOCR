@@ -45,6 +45,10 @@ It takes a comma-separated list and may be repeated (`--track 2,4` or `--track 2
 A number the input has no track for fails the run, listing the tracks it has.
 With `--forced-only`, a selected track with no forced subtitles writes no files, as any such track does.
 
+A track that has no subtitles, or none that any text is recognized in, fails: neither its SRT nor its JSON is written.
+The other tracks are still written, and the run then exits with a non-zero status, as it does when any track fails.
+A Matroska track with no blocks at all is passed over without failing, unless `--track` selects it.
+
 `--output-name NAME` writes `NAME.srt` (and `NAME.json` with `--json`) in the output directory instead of `track_N`.
 It takes a file name, not a path, and a trailing `.srt` is dropped, so `--output-name movie.en.srt` writes `movie.en.srt`.
 It needs exactly one track to be processed: the input's only track, or the one `--track` selects.

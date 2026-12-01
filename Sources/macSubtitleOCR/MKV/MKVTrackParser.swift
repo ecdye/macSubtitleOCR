@@ -45,11 +45,8 @@ class MKVTrackParser: MKVFileHandler {
             return (subtitleTracks, extractTrackData(for: readableTracks) ?? [:])
         }
 
-        let trackNumbers = Set(trackData.keys)
-            .union(blockDecodingFailures.keys)
-            .union(subtitleTracks.keys.filter { encodingFailures[$0] != nil })
         // Go through the tracks by number, as dictionary order changes from run to run.
-        for trackNumber in trackNumbers.sorted() {
+        for trackNumber in subtitleTracks.keys.sorted() {
             let codecID = subtitleTracks[trackNumber]!
             let data = trackData[trackNumber] ?? Data()
             var failure = encodingFailures[trackNumber]
@@ -66,10 +63,7 @@ class MKVTrackParser: MKVFileHandler {
                                        language: languages[trackNumber], failure: failure))
                 continue
             }
-            if data.isEmpty {
-                Diagnostics.report("Found empty track data for track \(trackNumber), skipping track!")
-                continue
-            }
+            // A track with no blocks is kept, with no data, so that it can still be chosen with --track.
             tracks.append(MKVTrack(
                 trackNumber: trackNumber,
                 codecID: codecID,
@@ -303,8 +297,11 @@ class MKVTrackParser: MKVFileHandler {
             }
         }
 
-        if codecID == "S_VOBSUB", let privateData = privateData.flatMap(string(from:)) {
-            var idx = "# VobSub index file, v7 (do not modify this line!)\n" + privateData
+        // A track with no CodecPrivate still gets an idx, with no palette, as FFmpeg decodes it with its
+        // default one: the blocks add their timestamps to it.
+        if codecID == "S_VOBSUB" {
+            var idx = "# VobSub index file, v7 (do not modify this line!)\n"
+                + (privateData.flatMap(string(from:)) ?? "")
             idx.append("langidx: 0\n")
             idx.append("\nid: \(trackLanguage), index: 0")
             codecPrivate[trackNumber] = idx

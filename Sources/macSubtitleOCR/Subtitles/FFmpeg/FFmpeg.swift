@@ -25,10 +25,13 @@ struct FFmpeg {
     // MARK: - Properties
 
     private let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "FFmpeg")
-    /// The decoded subtitles of each bitmap subtitle stream, by FFmpeg stream index. A stream that
-    /// continues an earlier one, as a repeated VobSub `index:` does, is kept under the earlier stream.
+    /// The decoded subtitles of each bitmap subtitle stream that had any packets, by FFmpeg stream index,
+    /// with none if its packets decoded to none. A stream that continues an earlier one, as a repeated
+    /// VobSub `index:` does, is kept under the earlier stream.
     private(set) var subtitleTracks = [Int: [Subtitle]]()
-    /// The bitmap subtitle tracks that decoded to any subtitles, in track number order.
+    /// The bitmap subtitle tracks that had any packets, in track number order. A track whose packets
+    /// decoded to no subtitles has none, so that it fails as the internal decoder's would; a track with no
+    /// packets at all is left out, as the internal decoder passes over a track with no blocks.
     private(set) var tracks: [Track] = []
     /// How many bitmap subtitle streams were decoded, whether or not they gave any subtitles.
     private(set) var bitmapStreamCount = 0
@@ -199,6 +202,8 @@ struct FFmpeg {
         var packet = av_packet_alloc()
         defer { av_packet_free(&packet) }
         var frames = [Int: [DecodedSubtitleFrame]]()
+        // The tracks that had any packets, by the stream index of their first stream.
+        var tracksWithPackets = Set<Int>()
 
         // Read frames for the specific subtitle stream
         while av_read_frame(fmtCtx, packet) >= 0 {
@@ -208,6 +213,7 @@ struct FFmpeg {
                 continue // Skip if stream is not a subtitle stream
             }
             logger.debug("Got packet for stream \(streamNumber)")
+            tracksWithPackets.insert(trackStreams[streamNumber] ?? streamNumber)
             if let frame = decode(packet!, stream: stream, streamNumber: streamNumber) {
                 frames[trackStreams[streamNumber] ?? streamNumber, default: []].append(frame)
             }
@@ -224,11 +230,8 @@ struct FFmpeg {
             }
         }
 
-        for (streamNumber, streamFrames) in frames {
-            let subtitles = SubtitleTimeline.subtitles(from: streamFrames)
-            if !subtitles.isEmpty {
-                subtitleTracks[streamNumber] = subtitles
-            }
+        for streamNumber in tracksWithPackets.union(frames.keys) {
+            subtitleTracks[streamNumber] = SubtitleTimeline.subtitles(from: frames[streamNumber] ?? [])
         }
     }
 
