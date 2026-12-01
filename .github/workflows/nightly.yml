@@ -4,39 +4,50 @@ on:
   schedule:
     - cron: '0 0 * * *'
 
+permissions:
+  contents: read
+
 jobs:
   confirm_build:
     name: Confirm Build
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       should_run: ${{ steps.should_run.outputs.should_run }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # git rev-list needs the history
 
+      # Builds when the sources changed in the last day and the latest successful Test run on main covers
+      # the newest source change. Nothing after that change touches the sources, so HEAD builds what it tested.
       - name: Check if build is needed
         id: should_run
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          COMMIT="$(git rev-list --after="24 hours" ${{ github.sha }} -- '**/*.swift' | head -n 1)"
-          if [[ ${{ github.event_name }} == "workflow_dispatch" ]]; then
+          SOURCES=(':(glob)**/*.swift' Package.swift Package.resolved)
+          RECENT="$(git rev-list -n 1 --after="24 hours" HEAD -- "${SOURCES[@]}")"
+          LAST="$(git rev-list -n 1 HEAD -- "${SOURCES[@]}")"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
             echo "Manual run"
-            echo "should_run=true" >> $GITHUB_OUTPUT
-          elif [[ -z "$COMMIT" ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          elif [[ -z "$RECENT" ]]; then
             echo "No changes"
-            echo "should_run=false" >> $GITHUB_OUTPUT
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Normal run"
-            STATUS="$(gh api -H "Accept: application/vnd.github+json" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                "/repos/ecdye/macSubtitleOCR/actions/runs?branch=main&head_sha=${COMMIT}&status=completed" | \
-                jq -r '.workflow_runs[] | select(.name == "Test") | .conclusion')"
-            if [[ "$STATUS" == "success" ]]; then
-                echo "should_run=true" >> $GITHUB_OUTPUT
+            TESTED="$(gh run list -R "$GITHUB_REPOSITORY" --workflow test.yml --branch main --event push \
+              --status success --limit 1 --json headSha --jq '.[0].headSha // empty')"
+            echo "Newest source change: ${LAST}, latest passing Test run: ${TESTED:-none}"
+            if [[ -n "$TESTED" ]] && git merge-base --is-ancestor "$LAST" "$TESTED" \
+                && git merge-base --is-ancestor "$TESTED" HEAD; then
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
             else
-                echo "should_run=false" >> $GITHUB_OUTPUT
+              echo "The newest source change has not passed Test"
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
             fi
           fi
 
@@ -44,7 +55,7 @@ jobs:
     name: Nightly Build
     runs-on: macos-latest
     needs: confirm_build
-    if: ${{ needs.confirm_build.outputs.should_run != 'false' }}
+    if: needs.confirm_build.outputs.should_run == 'true'
     permissions:
       contents: write
 
@@ -67,8 +78,6 @@ jobs:
         xcode-version: '^26'
 
     - name: Build Standalone
-      env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         sha=$(git rev-parse --short HEAD)
         sed -i '' "s/^let buildVersion = .*/let buildVersion = \"nightly-${sha}\"/" Sources/macSubtitleOCR/Version.swift
@@ -78,7 +87,6 @@ jobs:
         tar -cvJf macSubtitleOCR-nightly-${sha}.tar.xz -C .build/release/ macSubtitleOCR
         gpg --detach-sign --armor macSubtitleOCR-nightly-${sha}.tar.xz
         gpg --verify macSubtitleOCR-nightly-${sha}.tar.xz.asc macSubtitleOCR-nightly-${sha}.tar.xz
-        gh release delete --yes --cleanup-tag nightly || true
 
     - name: Build with FFmpeg
       run: |
@@ -89,6 +97,12 @@ jobs:
         tar -cvJf macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz -C .build-ffmpeg/release/ macSubtitleOCR
         gpg --detach-sign --armor macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz
         gpg --verify macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz.asc macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz
+
+    # Only once both builds have succeeded, so a failed build leaves the previous nightly in place.
+    - name: Remove Previous Nightly
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: gh release delete nightly --yes --cleanup-tag || true
 
     - name: Publish
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4

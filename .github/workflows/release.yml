@@ -5,10 +5,49 @@ on:
     tags:
       - "v*.*.*"
 
+permissions:
+  contents: read
+
 jobs:
+  # A tag is normally pushed after its commit's push to main has passed Test, so the release reuses that run.
+  # When there is none (Test was still running, failed, was cancelled, or its path filters skipped the
+  # commit), the tests run here instead.
+  check_tests:
+    name: Check Tests
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.check.outputs.passed }}
+    steps:
+      - name: Look for a passing Test run
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUNS="$(gh run list -R "$GITHUB_REPOSITORY" --workflow test.yml --branch main --event push \
+            --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          if [[ "$RUNS" -gt 0 ]]; then
+            echo "Test passed on ${GITHUB_SHA}"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No passing Test run on main for ${GITHUB_SHA}, running the tests"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    name: Test
+    needs: check_tests
+    if: needs.check_tests.outputs.passed != 'true'
+    uses: ./.github/workflows/test.yml
+
   release:
     name: Release
     runs-on: "macos-latest"
+    needs: [check_tests, test]
+    if: >-
+      !cancelled() && needs.check_tests.result == 'success'
+      && (needs.check_tests.outputs.passed == 'true' || needs.test.result == 'success')
     permissions:
       contents: write
 
