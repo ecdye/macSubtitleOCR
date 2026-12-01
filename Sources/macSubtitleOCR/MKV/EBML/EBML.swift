@@ -20,6 +20,15 @@ enum EBML {
     static let cluster: UInt32 = 0x1F43_B675
     static let codecID: UInt32 = 0x86
     static let codecPrivate: UInt32 = 0x63A2
+    static let contentCompAlgo: UInt32 = 0x4254
+    static let contentCompSettings: UInt32 = 0x4255
+    static let contentCompression: UInt32 = 0x5034
+    static let contentEncoding: UInt32 = 0x6240
+    static let contentEncodingOrder: UInt32 = 0x5031
+    static let contentEncodings: UInt32 = 0x6D80
+    static let contentEncodingScope: UInt32 = 0x5032
+    static let contentEncodingType: UInt32 = 0x5033
+    static let contentEncryption: UInt32 = 0x5035
     static let flagForced: UInt32 = 0x55AA
     static let language: UInt32 = 0x22B59C
     static let languageBCP47: UInt32 = 0x22B59D

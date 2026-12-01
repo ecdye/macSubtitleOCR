@@ -1,5 +1,25 @@
 {
   "inputs" : {
+    "sintel-zlib.mks" : {
+      "1" : {
+        "cues" : 26,
+        "exact" : 25,
+        "matched" : 26,
+        "maxEndErrorMs" : 17,
+        "maxStartErrorMs" : 17,
+        "meanEndErrorMs" : 3.5,
+        "meanStartErrorMs" : 6.8
+      },
+      "2" : {
+        "cues" : 26,
+        "exact" : 25,
+        "matched" : 26,
+        "maxEndErrorMs" : 25,
+        "maxStartErrorMs" : 17,
+        "meanEndErrorMs" : 8.3,
+        "meanStartErrorMs" : 6.8
+      }
+    },
     "sintel.mks" : {
       "1" : {
         "cues" : 26,

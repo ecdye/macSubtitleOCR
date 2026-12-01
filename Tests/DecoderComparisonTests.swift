@@ -133,8 +133,10 @@ struct ComparisonSample {
 
     static var bundled: [ComparisonSample] {
         let reference = URL(fileURLWithPath: goodSRTPath)
-        return TestFilePaths.allCases.map { file in
-            let input = URL(fileURLWithPath: file.path)
+        // sintel-zlib.mks is sintel.mks with both tracks zlib compressed, as mkvmerge writes by default.
+        let inputs = TestFilePaths.allCases.map { URL(fileURLWithPath: $0.path) }
+            + [Bundle.module.url(forResource: "sintel-zlib.mks", withExtension: nil)!]
+        return inputs.map { input in
             let idx = input.pathExtension == "sub" ? input.deletingPathExtension().appendingPathExtension("idx") : nil
             return ComparisonSample(name: input.lastPathComponent, input: input, idx: idx, reference: reference,
                                     baselineKey: input.lastPathComponent)

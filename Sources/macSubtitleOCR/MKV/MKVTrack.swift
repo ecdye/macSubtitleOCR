@@ -19,12 +19,17 @@ struct MKVTrack {
     /// The time of each of the track's blocks, in the order they were read, with the display duration its
     /// BlockGroup gives, if any.
     var blockTimes: [MKVBlockTime] = []
+    /// Why the track cannot be decoded, such as a compression the internal decoder does not undo, if it cannot.
+    var failure: macSubtitleOCRError?
 
     /// Decodes the track's subtitles, ending any that the stream gives no end with its block's duration.
     ///
     /// With `forcedOnly`, a PGS display set shows only its forced objects, unless the track itself is forced,
     /// when it is decoded whole. Every subtitle of a forced track is forced.
     func subtitles(forcedOnly: Bool = false) throws -> [Subtitle] {
+        if let failure {
+            throw failure
+        }
         var subtitles = try trackData.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             if codecID == "S_HDMV/PGS" {
                 try PGS(buffer, forcedOnly: forcedOnly && !isForced).subtitles

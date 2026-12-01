@@ -19,6 +19,10 @@ enum macSubtitleOCRError: Error {
     case invalidVobSubSubpicture(_ string: String)
     /// `--track` or `--output-name` do not fit the tracks the input has.
     case invalidTrackSelection(_ string: String)
+    /// A Matroska track is compressed or encrypted in a way the internal decoder cannot undo.
+    case unsupportedContentEncoding(_ string: String)
+    /// A Matroska block could not be decompressed.
+    case contentDecodingFailed(_ string: String)
 }
 
 extension macSubtitleOCRError: CustomStringConvertible {
@@ -27,7 +31,8 @@ extension macSubtitleOCRError: CustomStringConvertible {
         switch self {
         case let .fileReadError(string), let .ffmpegError(string), let .invalidInputFile(string),
              let .invalidRLE(string), let .invalidODSDimensions(string), let .invalidVobSubSubpicture(string),
-             let .invalidTrackSelection(string):
+             let .invalidTrackSelection(string), let .unsupportedContentEncoding(string),
+             let .contentDecodingFailed(string):
             string
         case .fileCreationError:
             "Failed to create a file"
