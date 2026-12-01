@@ -18,7 +18,8 @@ struct macSubtitleOCR: AsyncParsableCommand {
 
     static let configuration = CommandConfiguration(
         commandName: "macSubtitleOCR",
-        abstract: "macSubtitleOCR - Convert bitmap subtitles into SubRip format using the macOS Vision framework")
+        abstract: "macSubtitleOCR - Convert bitmap subtitles into SubRip format using the macOS Vision framework",
+        version: versionDescription)
 
     @Argument(help: "Input subtitle file (supported formats: .sup, .sub, .idx, .mkv, .mks)")
     var input: String

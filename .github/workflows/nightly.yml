@@ -71,7 +71,10 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         sha=$(git rev-parse --short HEAD)
+        sed -i '' "s/^let buildVersion = .*/let buildVersion = \"nightly-${sha}\"/" Sources/macSubtitleOCR/Version.swift
+        grep -q "^let buildVersion = \"nightly-${sha}\"$" Sources/macSubtitleOCR/Version.swift
         xcrun swift build --configuration release --arch arm64
+        ./.build/release/macSubtitleOCR --version
         tar -cvJf macSubtitleOCR-nightly-${sha}.tar.xz -C .build/release/ macSubtitleOCR
         gpg --detach-sign --armor macSubtitleOCR-nightly-${sha}.tar.xz
         gpg --verify macSubtitleOCR-nightly-${sha}.tar.xz.asc macSubtitleOCR-nightly-${sha}.tar.xz
@@ -80,8 +83,10 @@ jobs:
     - name: Build with FFmpeg
       run: |
         sha=$(git rev-parse --short HEAD)
-        USE_FFMPEG=1 xcrun swift build -Xswiftc -DFFMPEG --configuration release --arch arm64
-        tar -cvJf macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz -C .build/release/ macSubtitleOCR
+        USE_FFMPEG=1 xcrun swift build -Xswiftc -DFFMPEG --configuration release --arch arm64 --build-path .build-ffmpeg
+        ./.build-ffmpeg/release/macSubtitleOCR --version | grep -q "(FFmpeg)"
+        otool -L .build-ffmpeg/release/macSubtitleOCR | grep -q libav
+        tar -cvJf macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz -C .build-ffmpeg/release/ macSubtitleOCR
         gpg --detach-sign --armor macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz
         gpg --verify macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz.asc macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz
 
