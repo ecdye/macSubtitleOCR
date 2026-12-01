@@ -22,7 +22,7 @@ struct Options: ParsableArguments {
     var languages: String
 
     @Option(wrappedValue: ProcessInfo.processInfo.activeProcessorCount, name: [.customShort("t"), .long],
-            help: ArgumentHelp("Maximum number of threads to use for OCR", valueName: "n"))
+            help: ArgumentHelp("Maximum number of subtitles to recognize at once", valueName: "n"))
     var maxThreads: Int
 
     @Option(name: [.customShort("w"), .long],
