@@ -8,6 +8,7 @@
 
 import CoreGraphics
 import Foundation
+import os
 import UniformTypeIdentifiers
 import Vision
 
@@ -136,8 +137,10 @@ private struct OCRSubtitleTaskInput {
         return imageSource.createImage(invert)
     }
 
+    /// The subtitle read as `text`, still marked forced if it was, which decides which cues merge.
     func makeSubtitle(text: String) -> Subtitle {
-        Subtitle(index: index, text: text, startTimestamp: startTimestamp, endTimestamp: endTimestamp)
+        Subtitle(index: index, text: text, startTimestamp: startTimestamp, endTimestamp: endTimestamp,
+                 isForced: subtitle.isForced)
     }
 }
 
@@ -185,12 +188,23 @@ struct SubtitleProcessor {
 
     /// The track's result once every subtitle has been recognized into `accumulator`, naming any subtitle
     /// that came back with no text.
+    ///
+    /// The cues are merged where one caption was read several times over, as a fade is, and renumbered;
+    /// see `mergingRepeatedCues()`. The JSON keeps one entry per bitmap, numbered as the subtitles were
+    /// before merging, as are the images `--save-images` writes, since each bitmap was read on its own.
     func result(from accumulator: SubtitleAccumulator) async -> macSubtitleOCRResult {
         let recognized = await accumulator.subtitles
         reportSubtitlesWithoutText(in: recognized)
 
-        return await macSubtitleOCRResult(trackNumber: trackNumber, srt: recognized, json: accumulator.json)
+        let cues = recognized.mergingRepeatedCues()
+        if cues.count < recognized.count {
+            Self.logger.debug(
+                "Track \(trackNumber): merged \(recognized.count) subtitles into \(cues.count) cues")
+        }
+        return await macSubtitleOCRResult(trackNumber: trackNumber, srt: cues, json: accumulator.json)
     }
+
+    private static let logger = Logger(subsystem: "com.ecdye.macSubtitleOCR", category: "SubtitleProcessor")
 
     /// Names every subtitle that came back with no text at all.
     ///
