@@ -46,7 +46,7 @@ import Testing
     }
     let subtitle = Subtitle(index: 1, text: "Hello", startTimestamp: 0, endTimestamp: 1)
     let result = macSubtitleOCRResult(trackNumber: 0, srt: [subtitle], json: [])
-    let handler = try macSubtitleOCRFileHandler(outputDirectory: directory)
+    let handler = macSubtitleOCRFileHandler(outputDirectory: directory)
 
     #expect(throws: (any Error).self) { try handler.saveSRTFile(for: result) }
     #expect(throws: (any Error).self) { try handler.saveJSONFile(for: result) }

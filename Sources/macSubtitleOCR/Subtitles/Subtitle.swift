@@ -273,13 +273,16 @@ struct SubtitleImageSource {
 }
 
 extension [Subtitle] {
-    /// The forced subtitles, renumbered from 1 in order, for `--forced-only`.
+    /// The forced subtitles, in order, for `--forced-only`.
     ///
     /// The others are left out entirely, so a forced subtitle with no end time from its stream is not cut
     /// short by one of them when the SRT is written, as with FFmpeg's `forced_subs_only` for VobSub. A PGS
     /// display set mixing forced and other objects is already decoded with only its forced objects.
+    ///
+    /// Each keeps its index, its position among all of the track's subtitles, so its `--save-images` PNG
+    /// and its JSON entry are numbered as they are without `--forced-only`. The SRT numbers its cues itself.
     func forcedSubtitles() -> [Subtitle] {
-        filter(\.isForced).enumerated().map { position, subtitle in subtitle.numbered(position + 1) }
+        filter(\.isForced)
     }
 
     /// How far apart one cue's end and the next one's start may be and still count as touching: one frame
