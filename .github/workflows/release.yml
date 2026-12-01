@@ -30,12 +30,23 @@ jobs:
         with:
           xcode-version: '^26'
 
-      - name: Build Standalone
-        id: build
+      - name: Set version
+        id: version
         run: |
           TAG=${{ github.ref_name }}
-          echo "version=${TAG#v}" >> $GITHUB_ENV
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          sed -i '' "s/^let buildVersion = .*/let buildVersion = \"${TAG#v}\"/" Sources/macSubtitleOCR/Version.swift
+          grep -q "^let buildVersion = \"${TAG#v}\"$" Sources/macSubtitleOCR/Version.swift
+
+      - name: Build Standalone
+        run: |
+          TAG=${{ github.ref_name }}
           xcrun swift build --configuration release --arch arm64
+          ./.build/release/macSubtitleOCR --version
+          if otool -L .build/release/macSubtitleOCR | grep -q libav; then
+            echo "Standalone binary links FFmpeg" >&2
+            exit 1
+          fi
           tar -cvJf macSubtitleOCR-${TAG}.tar.xz -C .build/release/ macSubtitleOCR
           gpg --detach-sign --armor macSubtitleOCR-${TAG}.tar.xz
           gpg --verify macSubtitleOCR-${TAG}.tar.xz.asc macSubtitleOCR-${TAG}.tar.xz
@@ -43,8 +54,10 @@ jobs:
       - name: Build with FFmpeg
         run: |
           TAG=${{ github.ref_name }}
-          USE_FFMPEG=1 xcrun swift build --configuration release --arch arm64
-          tar -cvJf macSubtitleOCR-ffmpeg-${TAG}.tar.xz -C .build/release/ macSubtitleOCR
+          USE_FFMPEG=1 xcrun swift build -Xswiftc -DFFMPEG --configuration release --arch arm64 --build-path .build-ffmpeg
+          ./.build-ffmpeg/release/macSubtitleOCR --version | grep -q "(FFmpeg)"
+          otool -L .build-ffmpeg/release/macSubtitleOCR | grep -q libav
+          tar -cvJf macSubtitleOCR-ffmpeg-${TAG}.tar.xz -C .build-ffmpeg/release/ macSubtitleOCR
           gpg --detach-sign --armor macSubtitleOCR-ffmpeg-${TAG}.tar.xz
           gpg --verify macSubtitleOCR-ffmpeg-${TAG}.tar.xz.asc macSubtitleOCR-ffmpeg-${TAG}.tar.xz
 
@@ -52,7 +65,7 @@ jobs:
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
             token: ${{ secrets.GITHUB_TOKEN }}
-            name: macSubtitleOCR ${{ steps.build.outputs.version }}
+            name: macSubtitleOCR ${{ steps.version.outputs.version }}
             generate_release_notes: true
             make_latest: true
             files: |

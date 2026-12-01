@@ -10,3 +10,4 @@ Tests/Resources/*
 !Tests/Resources/decoder-baseline.json
 !Tests/Resources/README.md
 Session.vim
+/.build-ffmpeg/
