@@ -46,7 +46,8 @@ struct VobSubParser {
     /// The idx palette's 16 RGB colors, or nil when the idx has no palette.
     private let masterPalette: [UInt8]?
     private let substream: Int?
-    private let delay: TimeInterval
+    /// Whether the start is taken from the presentation timestamp of the first packet rather than given.
+    private let startsAtPTS: Bool
     /// The subpicture's run-length encoded bitmap, both fields, as its packets carry it.
     private var rle = Data()
 
@@ -60,16 +61,19 @@ struct VobSubParser {
     ///     A packet belongs to stream `n` when the low 5 bits of its substream ID are `n`, as FFmpeg
     ///     checks it. DVD subpictures use IDs `0x20 + n`, and VobSub tracks extracted from an MKV
     ///     are written with `0x00` for stream 0, which this also accepts.
-    ///   - delay: The idx `delay:` in seconds, added to the presentation timestamp of the packet.
+    ///   - timestamp: When the subpicture is presented, in seconds: its idx `timestamp:` with the
+    ///     `delay:` in effect added, as FFmpeg's vobsub demuxer times it. When nil, the presentation
+    ///     timestamp of its first packet is taken instead, as for a VobSub track extracted from an MKV,
+    ///     whose packets carry the block's time exactly.
     ///   - colors: The stream's colors as the subpictures before this one left them.
-    init(index: Int, buffer: UnsafeRawBufferPointer, timestamp: TimeInterval, offset: UInt64,
-         nextOffset: UInt64, idxPalette: [UInt8]?, substream: Int? = nil, delay: TimeInterval = 0,
-         colors: Colors = Colors()) throws {
+    init(index: Int, buffer: UnsafeRawBufferPointer, timestamp: TimeInterval?, offset: UInt64,
+         nextOffset: UInt64, idxPalette: [UInt8]?, substream: Int? = nil, colors: Colors = Colors()) throws {
         self.index = index
-        subpicture = Subpicture(startTimestamp: timestamp)
+        // A subpicture's first packet always has a timestamp, so one not given is always set.
+        subpicture = Subpicture(startTimestamp: timestamp ?? 0)
+        startsAtPTS = timestamp == nil
         masterPalette = idxPalette
         self.substream = substream
-        self.delay = delay
         self.colors = colors
         try readSubFrame(buffer: buffer, offset: offset, nextOffset: nextOffset)
         let image = try checkImage()
@@ -107,7 +111,8 @@ struct VobSubParser {
                 "VobSub offset \(offset) is past the end of the file (\(buffer.count) bytes)")
         }
         // Where the subpicture's packets end: the next subtitle's filepos, or the end of the file
-        // when the idx does not list them in order.
+        // when the idx does not list them in order or repeats a filepos. Its control sequences, read
+        // in full, end it before then.
         let end = nextOffset > offset ? Int(min(nextOffset, UInt64(buffer.count))) : buffer.count
         repeat {
             let startOffset = offset
@@ -182,7 +187,7 @@ struct VobSubParser {
                 continue
             }
 
-            if firstPacket, ptsDataLength >= 5 {
+            if startsAtPTS, firstPacket, ptsDataLength >= 5 {
                 let pts = try (0 ..< 5).map { try buffer.bigEndian(UInt8.self, at: offset + $0) }
                 var presentationTimestamp: UInt64 = 0
                 presentationTimestamp = UInt64(pts[4]) >> 1
@@ -190,7 +195,7 @@ struct VobSubParser {
                 presentationTimestamp += UInt64(pts[2] & 0xFE) << 14
                 presentationTimestamp += UInt64(pts[1]) << 22
                 presentationTimestamp += UInt64(pts[0] & 0x0E) << 29
-                subpicture.startTimestamp = TimeInterval(presentationTimestamp) / 90000 + delay
+                subpicture.startTimestamp = TimeInterval(presentationTimestamp) / 90000
             }
             offset += ptsDataLength
 
@@ -244,7 +249,7 @@ struct VobSubParser {
             controlHeaderCopied += bytesToCopy
 
             offset = nextPSOffset
-        } while offset < nextOffset && controlHeaderCopied < controlSize!
+        } while offset < end && controlHeaderCopied < controlSize!
 
         if controlHeaderCopied < controlSize! {
             Diagnostics.report("Failed to read control header completely, \(controlHeaderCopied)/\(controlSize!), "
