@@ -8,6 +8,7 @@ on:
       - '**/*.swift'
       - 'Package.resolved'
       - 'Tests/Resources/**'
+      - 'Scripts/build-ffmpeg.sh'
       - '.github/workflows/test.yml'
   pull_request:
     branches:
@@ -16,6 +17,7 @@ on:
       - '**/*.swift'
       - 'Package.resolved'
       - 'Tests/Resources/**'
+      - 'Scripts/build-ffmpeg.sh'
       - '.github/workflows/test.yml'
   workflow_call: # Lets release.yml run the tests on a tag that has no passing Test run
 
@@ -68,14 +70,6 @@ jobs:
           xcrun swift test --skip-build --filter internalDecoder 2>&1 | tee "$RUNNER_TEMP/test.log"
           grep -q 'Test run with [1-9]' "$RUNNER_TEMP/test.log" || { echo "::error::No tests ran"; exit 1; }
 
-      # Runs both decoders over every input and fails if the internal one falls below
-      # Tests/Resources/decoder-baseline.json or does worse than FFmpeg. The tables go to the job summary.
-      - name: Compare Decoders
-        timeout-minutes: 10
-        run: |
-          xcrun swift test --skip-build --filter decoderComparison 2>&1 | tee "$RUNNER_TEMP/test.log"
-          grep -q 'Test run with [1-9]' "$RUNNER_TEMP/test.log" || { echo "::error::No tests ran"; exit 1; }
-
       # recognizesAntiAliasedFrames and frameTooSmallToRecognizeIsEnlarged hold Vision to exact readings
       # that the virtualized macOS 26 runner does not reproduce, so they are left to run locally.
       - name: Test Everything Else
@@ -85,6 +79,61 @@ jobs:
             --skip ffmpegDecoder --skip internalDecoder --skip decoderComparison \
             --skip recognizesAntiAliasedFrames --skip frameTooSmallToRecognizeIsEnlarged \
             2>&1 | tee "$RUNNER_TEMP/test.log"
+          grep -q 'Test run with [1-9]' "$RUNNER_TEMP/test.log" || { echo "::error::No tests ran"; exit 1; }
+
+  # The configuration the FFmpeg release tarball ships: FFmpeg linked statically from Scripts/build-ffmpeg.sh,
+  # with only the demuxers and decoders the FFmpeg decoder needs.
+  static_ffmpeg:
+    name: Test (Static FFmpeg)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: '^26'
+
+      - name: Restore Static FFmpeg
+        id: ffmpeg_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ffmpeg/install
+          key: ffmpeg-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-ffmpeg.sh') }}
+
+      - name: Build Static FFmpeg
+        if: steps.ffmpeg_cache.outputs.cache-hit != 'true'
+        run: Scripts/build-ffmpeg.sh
+
+      - name: Build Tests
+        run: |
+          PKG_CONFIG_PATH="$PWD/.ffmpeg/install/lib/pkgconfig" USE_FFMPEG=1 \
+            xcrun swift build --build-tests -Xswiftc -DGITHUB_ACTIONS
+          if otool -L .build/debug/macSubtitleOCR | grep -E 'libav|/opt/homebrew|/usr/local'; then
+            echo "::error::The binary links a dynamic FFmpeg"
+            exit 1
+          fi
+
+      # The tests that use the FFmpeg decoder. The three skipped build their inputs with FFmpeg muxers, which
+      # this FFmpeg leaves out; the Test (FFmpeg) job runs them.
+      - name: Test FFmpeg Decoder
+        timeout-minutes: 5
+        run: |
+          xcrun swift test --skip-build --filter '[Ff][Ff]mpeg' \
+            --skip decoderComparison --skip textSubtitleStreamsAreSkipped \
+            --skip textOnlyInputIsReportedAsHavingNoBitmapSubtitles \
+            --skip bitmapStreamsBesideATextStreamDecodeAsAlone \
+            2>&1 | tee "$RUNNER_TEMP/test.log"
+          grep -q 'Test run with [1-9]' "$RUNNER_TEMP/test.log" || { echo "::error::No tests ran"; exit 1; }
+
+      # Runs both decoders over every input and fails if the internal one falls below
+      # Tests/Resources/decoder-baseline.json or does worse than FFmpeg. The tables go to the job summary.
+      - name: Compare Decoders
+        timeout-minutes: 10
+        run: |
+          xcrun swift test --skip-build --filter decoderComparison 2>&1 | tee "$RUNNER_TEMP/test.log"
           grep -q 'Test run with [1-9]' "$RUNNER_TEMP/test.log" || { echo "::error::No tests ran"; exit 1; }
 
   # The configuration the main release tarball ships: no FFmpeg, so the FFmpeg-only tests are not built.

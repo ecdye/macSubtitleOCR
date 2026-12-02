@@ -11,3 +11,4 @@ Tests/Resources/*
 !Tests/Resources/README.md
 Session.vim
 /.build-ffmpeg/
+/.ffmpeg/
