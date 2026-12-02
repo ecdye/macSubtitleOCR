@@ -209,12 +209,14 @@ private let forcedThenMixedStream = try! supStream([
     #expect(forcedOnly.map(\.endTimestamp) == [3])
 }
 
-@Test func forcedSubtitlesAreRenumbered() {
+/// Issue #226: the forced subtitles were renumbered from 1, so their PNGs and JSON entries were numbered
+/// otherwise than without --forced-only. They keep their place among all of the track's subtitles.
+@Test func forcedSubtitlesKeepTheirIndices() {
     let subtitles = (1 ... 4).map { Subtitle(index: $0, startTimestamp: TimeInterval($0), isForced: $0.isMultiple(of: 2)) }
 
     let forced = subtitles.forcedSubtitles()
     #expect(forced.map(\.startTimestamp) == [2, 4])
-    #expect(forced.map(\.index) == [1, 2])
+    #expect(forced.map(\.index) == [2, 4])
 }
 
 // MARK: - Synthetic VobSub
@@ -287,6 +289,22 @@ private func writeVobSub(_ packs: [[UInt8]]) throws -> (sub: URL, idx: URL) {
     // The command changes nothing else.
     #expect(subtitles.map(\.imageWidth) == [4, 4, 4, 4])
     #expect(subtitles.map { (($0.endTimestamp ?? 0) * 1000).rounded() } == [1500, 2500, 3500, 4500])
+}
+
+/// The internal decoder reads every subpicture of a VobSub track, so with --forced-only the PNGs of the
+/// forced ones are named by their place in the stream, as they are without it.
+@Test func forcedOnlyImagesAreNumberedByStreamPosition() async throws {
+    let files = try writeVobSub(vobSubPacks)
+    defer { try? FileManager.default.removeItem(at: files.sub.deletingLastPathComponent()) }
+    let output = try makeOutputDirectory()
+    defer { try? FileManager.default.removeItem(atPath: output) }
+
+    var runner = try macSubtitleOCR.parse([files.sub.path, output, "--forced-only", "--save-images", "--no-progress"])
+    // The subpictures are too small for any text to be read in them, which fails the track, but each is
+    // saved before it is read.
+    await #expect(throws: ExitCode.failure) { try await runner.run() }
+    let images = try FileManager.default.contentsOfDirectory(atPath: "\(output)/images/track_0").sorted()
+    #expect(images == ["subtitle_2.png", "subtitle_4.png"])
 }
 
 // MARK: - Matroska
@@ -431,10 +449,10 @@ func commandLineForcedOnlySkipsTrackWithoutForcedSubtitles(decoder: [String]) as
     try Data(supStream([(1, [normal(0, .filled(width: 4, height: 2, color: 1))]), (2, [])])).write(to: input)
     let output = directory.appendingPathComponent("output").path
 
-    // Not a failure: the run succeeds and writes nothing.
+    // Not a failure: the run succeeds and writes nothing, not even the output directory.
     var runner = try macSubtitleOCR.parse([input.path, output, "--forced-only"] + decoder)
     try await runner.run()
-    #expect(try FileManager.default.contentsOfDirectory(atPath: output).isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: output))
 }
 
 #if FFMPEG

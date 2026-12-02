@@ -6,6 +6,8 @@
 // Copyright © 2024-2026 Ethan Dye. All rights reserved.
 //
 
+import Foundation
+
 enum macSubtitleOCRError: Error {
     case fileReadError(_ string: String)
     case fileCreationError
@@ -17,6 +19,8 @@ enum macSubtitleOCRError: Error {
     case invalidPDSDataLength(length: Int)
     case invalidODSDimensions(_ string: String)
     case invalidVobSubSubpicture(_ string: String)
+    /// The output directory cannot be written into.
+    case invalidOutputDirectory(_ string: String)
     /// `--track` or `--output-name` do not fit the tracks the input has.
     case invalidTrackSelection(_ string: String)
     /// A Matroska track is compressed or encrypted in a way the internal decoder cannot undo.
@@ -35,8 +39,8 @@ extension macSubtitleOCRError: CustomStringConvertible {
         switch self {
         case let .fileReadError(string), let .ffmpegError(string), let .invalidInputFile(string),
              let .invalidRLE(string), let .invalidODSDimensions(string), let .invalidVobSubSubpicture(string),
-             let .invalidTrackSelection(string), let .unsupportedContentEncoding(string),
-             let .contentDecodingFailed(string):
+             let .invalidOutputDirectory(string), let .invalidTrackSelection(string),
+             let .unsupportedContentEncoding(string), let .contentDecodingFailed(string):
             string
         case .fileCreationError:
             "Failed to create a file"
@@ -51,5 +55,13 @@ extension macSubtitleOCRError: CustomStringConvertible {
         case .noRecognizedText:
             "no text was recognized in any of its subtitles"
         }
+    }
+}
+
+/// So that `localizedDescription`, which is what is printed of an error that is not caught as a
+/// `macSubtitleOCRError`, gives the description rather than "The operation couldn't be completed".
+extension macSubtitleOCRError: LocalizedError {
+    var errorDescription: String? {
+        description
     }
 }

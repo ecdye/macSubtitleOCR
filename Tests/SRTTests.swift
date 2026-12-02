@@ -65,7 +65,52 @@ private func subtitle(_ index: Int, _ start: TimeInterval, _ end: TimeInterval? 
     let cues = try encode([subtitle(1, 10, 15), subtitle(2, 5), subtitle(3, 6, 2)])
     #expect(cues[0] == Cue(index: 1, start: "00:00:10,000", end: "00:00:15,000"))
     #expect(cues[1] == Cue(index: 2, start: "00:00:05,000", end: "00:00:06,000"))
-    #expect(cues[2] == Cue(index: 3, start: "00:00:06,000", end: "00:00:06,000"))
+    #expect(cues[2] == Cue(index: 3, start: "00:00:06,000", end: "00:00:11,000"))
+}
+
+// Issue #226: an end time at or before the start gave a cue with no length, which many players drop,
+// and a cue followed by one with the same start was never cut short at all.
+
+/// An end time that is not after the start is taken for no end time: the cue gets the default
+/// duration, cut short by the next cue, rather than no length.
+@Test func endTimeNotAfterStartIsIgnored() throws {
+    let cues = try encode([subtitle(1, 1, 1), subtitle(2, 3, 2), subtitle(3, 5, 5.0004), subtitle(4, 20, 12)])
+    #expect(cues[0] == Cue(index: 1, start: "00:00:01,000", end: "00:00:03,000"))
+    #expect(cues[1] == Cue(index: 2, start: "00:00:03,000", end: "00:00:05,000"))
+    #expect(cues[2] == Cue(index: 3, start: "00:00:05,000", end: "00:00:10,000"))
+    #expect(cues[3] == Cue(index: 4, start: "00:00:20,000", end: "00:00:25,000"))
+}
+
+/// Cues starting at the same time are shown together, so each ends when a later cue starts, not when
+/// the other starts, and not 5 s on over the cues after them.
+@Test func cuesWithTheSameStartEndAtTheNextLaterStart() throws {
+    let cues = try encode([subtitle(1, 1), subtitle(2, 1, 9), subtitle(3, 1.0004), subtitle(4, 3, 4)])
+    #expect(cues[0] == Cue(index: 1, start: "00:00:01,000", end: "00:00:03,000"))
+    #expect(cues[1] == Cue(index: 2, start: "00:00:01,000", end: "00:00:03,000"))
+    #expect(cues[2] == Cue(index: 3, start: "00:00:01,000", end: "00:00:03,000"))
+    #expect(cues[3] == Cue(index: 4, start: "00:00:03,000", end: "00:00:04,000"))
+}
+
+/// The last of several cues with the same start, with nothing after them, keeps its own end time.
+@Test func lastCuesWithTheSameStartKeepTheirEnd() throws {
+    let cues = try encode([subtitle(1, 1, 2), subtitle(2, 1)])
+    #expect(cues[0] == Cue(index: 1, start: "00:00:01,000", end: "00:00:02,000"))
+    #expect(cues[1] == Cue(index: 2, start: "00:00:01,000", end: "00:00:06,000"))
+}
+
+/// No cue is ever written with an end at or before its start, whatever the times it is given.
+@Test(arguments: [
+    [(1.0, 1.0), (1.0, nil), (0.9996, 0.5)],
+    [(-2.0, -1.0), (0.0, 0.0), (0.0004, nil)],
+    [(5.0, 4.0), (3.0, 3.0), (3.0, 2.0), (2.9999, 3.0)]
+] as [[(TimeInterval, TimeInterval?)]])
+func noCueHasNoLength(times: [(TimeInterval, TimeInterval?)]) throws {
+    let subtitles = times.enumerated().map { subtitle($0.offset + 1, $0.element.0, $0.element.1) }
+    let cues = try encode(subtitles)
+    #expect(cues.count == subtitles.count)
+    for cue in cues {
+        #expect(cue.start < cue.end, "\(cue)")
+    }
 }
 
 /// The next cue is the next one in the list, whatever the indexes are, and cues are numbered from 1.

@@ -16,6 +16,8 @@ class MKVSubtitleExtractor: MKVTrackParser {
         }
         let fileExtension = (track.codecID == "S_HDMV/PGS") ? "sup" : "sub"
         let trackURL = outputDirectory.appendingPathComponent("track_\(track.trackNumber)")
+        // The output directory is made by the first file written into it.
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
 
         let dataURL = trackURL.appendingPathExtension(fileExtension)
         try track.trackData.write(to: dataURL)

@@ -21,8 +21,17 @@ struct macSubtitleOCR: AsyncParsableCommand {
         abstract: "macSubtitleOCR - Convert bitmap subtitles into SubRip format using the macOS Vision framework",
         version: versionDescription)
 
-    @Argument(help: "Input subtitle file (supported formats: .sup, .sub, .idx, .mkv, .mks)")
+    @Argument(help: ArgumentHelp(inputHelp))
     var input: String
+
+    // The formats the input can be in, with this build's decoders.
+    #if FFMPEG
+    private static let inputHelp = "Input subtitle file (supported formats: .sup, .sub, .idx, .mkv, .mks; "
+        + "with --ffmpeg-decoder, also .ts and other files holding bitmap subtitles FFmpeg can decode, "
+        + "such as DVB subtitles)"
+    #else
+    private static let inputHelp = "Input subtitle file (supported formats: .sup, .sub, .idx, .mkv, .mks)"
+    #endif
 
     @Argument(help: "Directory to save the output files")
     var outputDirectory: String
@@ -61,14 +70,14 @@ struct macSubtitleOCR: AsyncParsableCommand {
         }
         var failedTracks: [Int] = []
         do {
-            let fileHandler = try macSubtitleOCRFileHandler(outputDirectory: outputDirectory,
-                                                            outputName: options.outputBaseName)
+            // Nothing is created until a track's files are written.
+            let fileHandler = macSubtitleOCRFileHandler(outputDirectory: outputDirectory,
+                                                        outputName: options.outputBaseName)
+            try fileHandler.checkOutputDirectory()
             let context = TrackContext(fileHandler, progress: progress)
             failedTracks = try await processInput(requested, writingTo: context)
-        } catch let error as macSubtitleOCRError {
-            Diagnostics.report("Error: \(error.description), exiting...")
-            throw ExitCode.failure
         } catch {
+            // A macSubtitleOCRError is a LocalizedError, so this is its description.
             Diagnostics.report("Error: \(error.localizedDescription), exiting...")
             throw ExitCode.failure
         }
@@ -129,6 +138,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
             let selected = try selectedTracks(from: mkvStream.tracks.map(\.trackNumber), empty: emptyTracks)
             for trackNumber in emptyTracks.subtracting(selected).sorted() {
                 Diagnostics.report("Track \(trackNumber) has no subtitles, skipping it...")
+                context.fileHandler.reportStaleFiles(for: trackNumber)
             }
             tracks = mkvStream.tracks.filter { selected.contains($0.trackNumber) }.map { track in
                 logger.debug("Found subtitle track: \(track.trackNumber), Codec: \(track.codecID)")
@@ -147,7 +157,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
             tracks = [poolTrack(0, requested, adding: nil, writingTo: context) { PGS.subtitles }]
         }
 
-        return await processTracks(tracks)
+        return await processTracks(tracks, writingTo: context)
     }
 
     /// Points at the FFmpeg decoder when the internal one cannot read an input, if this build has it.
@@ -188,6 +198,9 @@ struct macSubtitleOCR: AsyncParsableCommand {
             // As the internal decoder passes over a track with no forced subtitles, not failing the run.
             if options.forcedOnly, ffmpeg.bitmapStreamCount > 0 {
                 Diagnostics.report("No forced subtitles found in \(input), skipping it...")
+                for trackNumber in selected.sorted() {
+                    context.fileHandler.reportStaleFiles(for: trackNumber)
+                }
                 return []
             }
             throw macSubtitleOCRError.invalidInputFile("No bitmap subtitles found in \(input)")
@@ -201,7 +214,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
                 return track.subtitles
             }
         }
-        return await processTracks(tracks)
+        return await processTracks(tracks, writingTo: context)
     }
     #endif
 
@@ -306,12 +319,13 @@ struct macSubtitleOCR: AsyncParsableCommand {
     ///
     /// Each track's SRT, and its JSON when asked for, are written as soon as its own subtitles are done, so
     /// a later track that fails, or a run that is stopped, does not lose it. A track that fails is reported
-    /// on stderr and the other tracks are processed all the same.
-    private func processTracks(_ tracks: [PoolTrack<Subtitle>]) async -> [Int] {
+    /// on stderr and the other tracks are processed all the same, as is any file of it left by an earlier
+    /// run.
+    private func processTracks(_ tracks: [PoolTrack<Subtitle>], writingTo context: TrackContext) async -> [Int] {
         var failedTracks: [Int] = []
         await TrackPool.run(tracks, maxConcurrentTasks: options.maxThreads) { trackNumber, error in
-            let message = (error as? macSubtitleOCRError)?.description ?? error.localizedDescription
-            Diagnostics.report("Error: track \(trackNumber) failed: \(message), skipping it...")
+            Diagnostics.report("Error: track \(trackNumber) failed: \(error.localizedDescription), skipping it...")
+            context.fileHandler.reportStaleFiles(for: trackNumber)
             failedTracks.append(trackNumber)
         }
         return failedTracks
@@ -333,6 +347,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
                 subtitles = subtitles.forcedSubtitles()
                 guard !subtitles.isEmpty else {
                     Diagnostics.report("Track \(trackNumber) has no forced subtitles, skipping it...")
+                    context.fileHandler.reportStaleFiles(for: trackNumber)
                     return nil
                 }
             }
@@ -376,7 +391,7 @@ struct macSubtitleOCR: AsyncParsableCommand {
                                    disableLanguageCorrection: experimentalOptions.disableLanguageCorrection,
                                    disableICorrection: options.disableICorrection,
                                    forceOldAPI: experimentalOptions.forceOldAPI, outputDirectory: outputDirectory,
-                                   maxConcurrentTasks: options.maxThreads)
+                                   outputName: options.outputBaseName, maxConcurrentTasks: options.maxThreads)
     }
 }
 

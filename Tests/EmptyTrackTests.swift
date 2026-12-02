@@ -245,7 +245,7 @@ func trackOfOnlyPlaceholdersFailsTheRun(decoder: [String]) async throws {
 @Test func filesOfATrackWithNoCueAreNotWritten() throws {
     let directory = try makeOutputDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
-    let handler = try macSubtitleOCRFileHandler(outputDirectory: directory)
+    let handler = macSubtitleOCRFileHandler(outputDirectory: directory)
     let blank = Subtitle(index: 1, text: " \n", startTimestamp: 0, endTimestamp: 1)
     let untimed = Subtitle(index: 2, text: "Hello", startTimestamp: nil, endTimestamp: nil)
     let json = SubtitleJSONResult(index: 1, lines: [], text: "")
