@@ -29,7 +29,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          SOURCES=(':(glob)**/*.swift' Package.swift Package.resolved)
+          SOURCES=(':(glob)**/*.swift' Package.swift Package.resolved Scripts/build-ffmpeg.sh)
           RECENT="$(git rev-list -n 1 --after="24 hours" HEAD -- "${SOURCES[@]}")"
           LAST="$(git rev-list -n 1 HEAD -- "${SOURCES[@]}")"
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -69,13 +69,21 @@ jobs:
         gpg_private_key: "${{ secrets.RELEASE_GPG_PRIVATE_KEY }}"
         passphrase: "${{ secrets.RELEASE_GPG_PASSPHRASE }}"
 
-    - name: Install FFmpeg
-      run: brew install ffmpeg
-
     - name: Select Xcode
       uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
       with:
         xcode-version: '^26'
+
+    - name: Restore Static FFmpeg
+      id: ffmpeg_cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ffmpeg/install
+        key: ffmpeg-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-ffmpeg.sh') }}
+
+    - name: Build Static FFmpeg
+      if: steps.ffmpeg_cache.outputs.cache-hit != 'true'
+      run: Scripts/build-ffmpeg.sh
 
     - name: Build Standalone
       run: |
@@ -91,10 +99,23 @@ jobs:
     - name: Build with FFmpeg
       run: |
         sha=$(git rev-parse --short HEAD)
-        USE_FFMPEG=1 xcrun swift build -Xswiftc -DFFMPEG --configuration release --arch arm64 --build-path .build-ffmpeg
-        ./.build-ffmpeg/release/macSubtitleOCR --version | grep -q "(FFmpeg)"
-        otool -L .build-ffmpeg/release/macSubtitleOCR | grep -q libav
-        tar -cvJf macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz -C .build-ffmpeg/release/ macSubtitleOCR
+        PKG_CONFIG_PATH="$PWD/.ffmpeg/install/lib/pkgconfig" USE_FFMPEG=1 \
+          xcrun swift build -Xswiftc -DFFMPEG --configuration release --arch arm64 --build-path .build-ffmpeg
+        BIN=.build-ffmpeg/release/macSubtitleOCR
+        "$BIN" --version | grep -q "(FFmpeg)"
+        # FFmpeg is linked statically: the binary may only load libraries and frameworks from macOS.
+        if otool -L "$BIN" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+          echo "FFmpeg binary links libraries outside macOS" >&2
+          exit 1
+        fi
+        for input in sintel.sup sintel.mks; do
+          "$BIN" "Tests/Resources/${input}" "$RUNNER_TEMP/smoke/${input}" --ffmpeg-decoder
+          ls "$RUNNER_TEMP/smoke/${input}"/track_*.srt
+          for srt in "$RUNNER_TEMP/smoke/${input}"/track_*.srt; do grep -q -- ' --> ' "$srt"; done
+        done
+        LICENSES="$PWD/.ffmpeg/install/share/macSubtitleOCR"
+        tar -cvJf macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz -C .build-ffmpeg/release/ macSubtitleOCR \
+          -C "$LICENSES" NOTICE-FFmpeg.txt COPYING.LGPLv2.1
         gpg --detach-sign --armor macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz
         gpg --verify macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz.asc macSubtitleOCR-ffmpeg-nightly-${sha}.tar.xz
 

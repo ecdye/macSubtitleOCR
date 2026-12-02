@@ -12,7 +12,15 @@ Currently PGS and VobSub subtitles are supported.
 
 For more details on OCR accuracy, refer to the [Accuracy](#accuracy) section below.
 
-[Release](https://github.com/ecdye/macSubtitleOCR/releases/latest) and [Nightly](https://github.com/ecdye/macSubtitleOCR/releases/tag/nightly) builds are provided for `arm64`.
+[Release](https://github.com/ecdye/macSubtitleOCR/releases/latest) and [Nightly](https://github.com/ecdye/macSubtitleOCR/releases/tag/nightly) builds are provided for `arm64`, as two tarballs:
+
+- `macSubtitleOCR-<version>.tar.xz` has the internal decoder only
+- `macSubtitleOCR-ffmpeg-<version>.tar.xz` also has the FFmpeg decoder (`--ffmpeg-decoder`)
+
+The FFmpeg build is self-contained: a minimal FFmpeg is linked into the binary, so it does not need Homebrew or any FFmpeg installed.
+That FFmpeg reads PGS, VobSub, DVB and XSUB subtitles, in Matroska (`.mkv`, `.mks`), MPEG-TS (`.ts`, `.m2ts`), MPEG-PS, MP4/MOV and AVI files, PGS `.sup` files and VobSub `.idx`/`.sub` pairs.
+It is FFmpeg under the LGPL 2.1, built from upstream source by [`Scripts/build-ffmpeg.sh`](Scripts/build-ffmpeg.sh); the tarball has its license and a `NOTICE-FFmpeg.txt` giving the FFmpeg version, how it was configured and how to rebuild against another FFmpeg.
+
 `macSubtitleOCR --version` prints the version a binary was built as (`dev` for a local build), with `(FFmpeg)` for a build with the FFmpeg decoder.
 Unfortunately, GitHub Actions doesn't provide a runner I can build `x86_64` binaries on, sorry.
 However, you should be able to compile for `x86_64` on you own machine by following the directions in the [Building the Project](#building-the-project) section below.
@@ -118,6 +126,14 @@ brew install ffmpeg
 git clone https://github.com/ecdye/macSubtitleOCR
 cd macSubtitleOCR
 USE_FFMPEG=1 swift build --configuration release
+```
+
+This links Homebrew's FFmpeg dynamically, so the binary needs that FFmpeg, at the same major version, wherever it runs.
+To link a minimal FFmpeg statically instead, as the release builds do, build it with the script (it downloads the FFmpeg source and takes about a minute) and point `PKG_CONFIG_PATH` at it; Homebrew's FFmpeg is not needed then:
+
+``` shell
+Scripts/build-ffmpeg.sh
+PKG_CONFIG_PATH="$PWD/.ffmpeg/install/lib/pkgconfig" USE_FFMPEG=1 swift build --configuration release
 ```
 
 ## Running Tests
