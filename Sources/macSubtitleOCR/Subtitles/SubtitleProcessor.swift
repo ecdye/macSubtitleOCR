@@ -156,6 +156,9 @@ struct SubtitleProcessor {
         var disableICorrection = false
         var forceOldAPI = false
         var outputDirectory: String
+        /// The base name of the track's output files, from `--output-name`, which names the directory its
+        /// `--save-images` images go in as well, or nil to name it `track_N`.
+        var outputName: String?
         var maxConcurrentTasks = 1
     }
 
@@ -548,7 +551,8 @@ struct SubtitleProcessor {
 
     private func saveImage(_ image: CGImage, index: Int) throws {
         let outputDirectory = URL(fileURLWithPath: settings.outputDirectory)
-        let imageDirectory = outputDirectory.appendingPathComponent("images/" + "track_\(trackNumber)/")
+        let name = macSubtitleOCRFileHandler.baseName(for: trackNumber, outputName: settings.outputName)
+        let imageDirectory = outputDirectory.appendingPathComponent("images").appendingPathComponent(name)
         let pngPath = imageDirectory.appendingPathComponent("subtitle_\(index).png")
 
         try FileManager.default.createDirectory(at: imageDirectory, withIntermediateDirectories: true, attributes: nil)

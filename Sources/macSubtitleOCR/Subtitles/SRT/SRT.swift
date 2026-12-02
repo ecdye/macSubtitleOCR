@@ -57,8 +57,9 @@ struct SRT {
             else {
                 continue
             }
-            let nextStart = subtitles[(position + 1)...].lazy.compactMap(\.startTimestamp).first
-            let end = endTimestamp(start: start, end: subtitle.endTimestamp, nextStart: nextStart)
+            let laterStart = subtitles[(position + 1)...].lazy.compactMap(\.startTimestamp)
+                .first { $0.srtMilliseconds > start.srtMilliseconds }
+            let end = endTimestamp(start: start, end: subtitle.endTimestamp, laterStart: laterStart)
 
             number += 1
             srtContent += "\(number)\n"
@@ -69,16 +70,19 @@ struct SRT {
         return srtContent
     }
 
-    /// The time the subtitle should leave the screen.
+    /// The time the subtitle should leave the screen, always a whole millisecond or more after `start` as
+    /// the SRT writes them, so that no cue is written with no length, which many players drop.
     ///
-    /// An end time from the stream is kept. Without one, the subtitle stays up for `defaultDuration`.
-    /// Bitmap subtitle streams replace what is on screen, so either way it ends no later than the next
-    /// subtitle starts, and never before it starts itself.
-    private func endTimestamp(start: TimeInterval, end: TimeInterval?, nextStart: TimeInterval?) -> TimeInterval {
-        var end = end ?? start + SRT.defaultDuration
-        if let nextStart, nextStart > start {
-            end = min(end, nextStart)
+    /// An end time from the stream is kept if it is after the start; one that is not is taken for no end
+    /// time at all, and the subtitle stays up for `defaultDuration`. Bitmap subtitle streams replace what
+    /// is on screen, so either way it ends no later than `laterStart`, the first start after its own of the
+    /// subtitles after it. A subtitle after it that starts at the same time is shown alongside it, so the
+    /// two end together rather than the first ending before it is shown.
+    private func endTimestamp(start: TimeInterval, end: TimeInterval?, laterStart: TimeInterval?) -> TimeInterval {
+        var end = end.flatMap { $0.srtMilliseconds > start.srtMilliseconds ? $0 : nil } ?? start + SRT.defaultDuration
+        if let laterStart {
+            end = min(end, laterStart)
         }
-        return max(end, start)
+        return end
     }
 }
