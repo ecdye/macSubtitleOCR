@@ -22,6 +22,21 @@ That FFmpeg reads PGS, VobSub, DVB and XSUB subtitles, in Matroska (`.mkv`, `.mk
 It is FFmpeg under the LGPL 2.1, built from upstream source by [`Scripts/build-ffmpeg.sh`](Scripts/build-ffmpeg.sh); the tarball has its license and a `NOTICE-FFmpeg.txt` giving the FFmpeg version, how it was configured and how to rebuild against another FFmpeg.
 
 `macSubtitleOCR --version` prints the version a binary was built as (`dev` for a local build), with `(FFmpeg)` for a build with the FFmpeg decoder.
+
+To install a download, check its signature, unpack it and clear the quarantine flag macOS sets on downloaded files:
+
+``` shell
+curl -fsSL https://github.com/ecdye.gpg | gpg --import
+gpg --verify macSubtitleOCR-<version>.tar.xz.asc macSubtitleOCR-<version>.tar.xz
+tar -xJf macSubtitleOCR-<version>.tar.xz
+xattr -c macSubtitleOCR
+sudo mv macSubtitleOCR /usr/local/bin/
+```
+
+Releases are signed with the key whose fingerprint is `7F79 4EEE 6F48 FC74 EE32  C02A 19D2 33C1 47C7 1648`; check that `gpg --verify` reports it.
+The binaries are not notarized, so without the `xattr` step, which clears that flag, macOS refuses to open them (`"macSubtitleOCR" cannot be opened because the developer cannot be verified`).
+Any directory on your `PATH` works in place of `/usr/local/bin`.
+
 Unfortunately, GitHub Actions doesn't provide a runner I can build `x86_64` binaries on, sorry.
 However, you should be able to compile for `x86_64` on your own machine by following the directions in the [Building the Project](#building-the-project) section below.
 
