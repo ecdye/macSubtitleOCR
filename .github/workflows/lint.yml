@@ -3,9 +3,16 @@ on:
   push:
     paths:
       - '**/*.swift'
+      - '.swiftformat'
+      - '.github/workflows/lint.yml'
   pull_request:
     paths:
       - '**/*.swift'
+      - '.swiftformat'
+      - '.github/workflows/lint.yml'
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -16,10 +23,26 @@ jobs:
     name: Lint
     runs-on: macos-latest
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
+    env:
+      # Pinned so a new runner image cannot change the rules. Bump both together, taking the digest of the
+      # release's swiftformat.zip from: gh release view <version> -R nicklockwood/SwiftFormat --json assets
+      SWIFTFORMAT_VERSION: 0.64.7
+      SWIFTFORMAT_SHA256: e82e224325cbd3403fc7b68caf6c917926dc106de3af875fca4b87e3c4634038
 
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+    - name: Install SwiftFormat
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/swiftformat.zip" \
+          "https://github.com/nicklockwood/SwiftFormat/releases/download/${SWIFTFORMAT_VERSION}/swiftformat.zip"
+        echo "${SWIFTFORMAT_SHA256}  $RUNNER_TEMP/swiftformat.zip" | shasum -a 256 -c -
+        unzip -q -d "$RUNNER_TEMP/swiftformat" "$RUNNER_TEMP/swiftformat.zip"
+        chmod +x "$RUNNER_TEMP/swiftformat/swiftformat"
+        echo "$RUNNER_TEMP/swiftformat" >> "$GITHUB_PATH"
+
     - name: SwiftFormat
-      run: swiftformat --lint . --reporter github-actions-log --disable fileHeader # seems to be broken currently in Actions env
+      run: |
+        swiftformat --version | grep -qx "$SWIFTFORMAT_VERSION"
+        swiftformat --lint . --reporter github-actions-log --disable fileHeader # seems to be broken currently in Actions env
